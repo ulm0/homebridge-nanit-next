@@ -40,6 +40,7 @@
   },
   "dependencies": {
     "@homebridge/plugin-ui-utils": "^2.2.5",
+    "ffmpeg-for-homebridge": "^2.2.2",
     "node-media-server": "^4.2.8",
     "pick-port": "^2.2.1",
     "protobufjs": "^8.7.1",
