@@ -23,6 +23,7 @@ import {
   AudioStreamingSamplerate,
   StreamRequestTypes,
 } from 'homebridge';
+import { execFile } from 'node:child_process';
 import { createSocket, type Socket } from 'node:dgram';
 import { pickPort } from 'pick-port';
 import { FfmpegProcess, findFfmpeg, detectAacEncoder, captureSnapshot } from './utils.js';
@@ -69,6 +70,8 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
   private cachedSnapshot: { data: Buffer; takenAt: number } | null = null;
   /** Sessions between the start request and the choice of their source. */
   private readonly startingSessions = new Set<string>();
+  /** Dark placeholder shown while the camera is switched off; rendered once, lazily. */
+  private cameraOffSnapshot: Promise<Buffer | null> | null = null;
 
   private readonly maxWidth: number;
   private readonly maxHeight: number;
@@ -136,6 +139,16 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
       }
     });
 
+    // Camera switched off while someone is watching: end their live view.
+    wsClient.onStateChange((state) => {
+      if (state.sleepMode !== true || this.ongoingSessions.size === 0) return;
+      this.log.info(`[${this.cameraName}] Camera switched off, ending live view`);
+      for (const sessionId of [...this.ongoingSessions.keys()]) {
+        this.controller.forceStopStreamingSession(sessionId);
+        this.stopStream(sessionId);
+      }
+    });
+
     const options: CameraControllerOptions = {
       cameraStreamCount: 2,
       delegate: this,
@@ -187,10 +200,15 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     const width = request.width ?? this.maxWidth;
     const height = request.height ?? this.maxHeight;
 
-    // A sleeping camera has no current picture: an older one would look like now
+    // Camera switched off: show a dark frame, as an older picture would look like now.
     if (await this.wsClient.confirmSleepMode()) {
       this.log.debug(`[${this.cameraName}] No snapshot: camera is in sleep mode`);
-      callback(new Error('Camera is in sleep mode'));
+      const off = await this.getCameraOffSnapshot();
+      if (off) {
+        callback(undefined, off);
+      } else {
+        callback(new Error('Camera is in sleep mode'));
+      }
       return;
     }
 
@@ -554,6 +572,37 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     activeSession.stopAudio = () => {
       returnProcess.stop();
     };
+  }
+
+  /** True while the camera is switched off (Nanit "sleep mode"). */
+  private get isCameraOff(): boolean {
+    return this.wsClient.currentState.sleepMode === true;
+  }
+
+  private getCameraOffSnapshot(): Promise<Buffer | null> {
+    if (!this.cameraOffSnapshot) {
+      this.cameraOffSnapshot = new Promise<Buffer | null>((resolve) => {
+        execFile(
+          this.videoProcessor,
+          [
+            '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', `color=c=0x101012:s=${this.maxWidth}x${this.maxHeight}`,
+            '-frames:v', '1', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1',
+          ],
+          { encoding: 'buffer', timeout: 5_000 },
+          (err, stdout) => {
+            if (err || stdout.length === 0) {
+              this.log.warn(`[${this.cameraName}] Could not render camera-off snapshot:`, err);
+              this.cameraOffSnapshot = null; // retry next time
+              resolve(null);
+              return;
+            }
+            resolve(stdout);
+          },
+        );
+      });
+    }
+    return this.cameraOffSnapshot;
   }
 
   private stopStream(sessionId: string): void {
