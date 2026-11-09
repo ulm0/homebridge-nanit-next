@@ -64,13 +64,15 @@ test('truncated protobuf input is still rejected', () => {
   assert.throws(() => decodeMessage(Uint8Array.from([0x08, 0x02, 0x1a, 0xff])));
 });
 
-test('local connection requests sensors immediately without changing camera controls', async () => {
+test('local connection requests sensors and their push, and no other state', async () => {
   const ws = client();
   ws.connectionMode = 'local';
   const requests = [];
   ws.sendRequest = async (type, data) => { requests.push({ type, data }); return {}; };
   await ws.requestInitialState();
-  assert.deepEqual(requests, [{ type: 'GET_SENSOR_DATA', data: { getSensorData: { all: true } } }]);
+  assert.deepEqual(requests[0], { type: 'GET_SENSOR_DATA', data: { getSensorData: { all: true } } });
+  assert.deepEqual(requests.map(r => r.type), ['GET_SENSOR_DATA', 'PUT_CONTROL']);
+  assert.equal(requests[1].data.control.sensorDataTransfer.motion, true);
 });
 
 test('local polling refreshes sensors every minute and is cleaned up on disconnect', async (t) => {

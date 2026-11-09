@@ -670,35 +670,44 @@ export class NanitWebSocketClient {
 
   private async requestInitialState(): Promise<void> {
     await this.requestSensorState();
-    // Keep other initial queries and push configuration cloud-only. Local
-    // sensors are refreshed by polling without changing camera settings.
-    if (this.connectionMode === 'local') return;
 
-    try {
-      this.sendRaw({
-        type: 'REQUEST',
-        request: {
-          id: ++this.requestId,
-          type: 'GET_CONTROL',
-          getControl: { all: true },
-        },
-      });
-    } catch (err) {
-      this.log.debug('Failed to request initial control state:', err);
+    // On a local WebSocket the camera sends its settings on connect, so the
+    // GETs below are not needed there. (Some firmware was seen to drop the
+    // local channel about a second after connect; on a Nanit Pro with
+    // firmware 6.58.x it stays up for hours and accepts requests.)
+    if (this.connectionMode !== 'local') {
+      try {
+        this.sendRaw({
+          type: 'REQUEST',
+          request: {
+            id: ++this.requestId,
+            type: 'GET_CONTROL',
+            getControl: { all: true },
+          },
+        });
+      } catch (err) {
+        this.log.debug('Failed to request initial control state:', err);
+      }
+
+      try {
+        await this.sendRequest('GET_STATUS', {
+          getStatus: { all: true },
+        });
+      } catch (err) {
+        this.log.debug('Failed to get initial status:', err);
+      }
     }
 
-    try {
-      await this.sendRequest('GET_STATUS', {
-        getStatus: { all: true },
-      });
-    } catch (err) {
-      this.log.debug('Failed to get initial status:', err);
-    }
-
+    // The camera pushes sensor data, and with it motion, only when asked.
+    // That holds on the local channel too: without this request no motion
+    // ever reaches HomeKit on a local-only setup.
     try {
       await this.enableSensorPush();
+      this.log.debug(`Sensor push enabled on ${this.connectionMode} WebSocket`);
     } catch (err) {
-      this.log.debug('Failed to enable sensor push:', err);
+      // Firmware that drops the local channel right away would warn on every reconnect
+      const level = this.connectionMode === 'local' ? 'debug' : 'warn';
+      this.log[level](`Failed to enable sensor push on ${this.connectionMode} WebSocket:`, err);
     }
   }
 
