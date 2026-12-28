@@ -30,7 +30,7 @@ async function setup(t, knownIps = ['10.0.0.5']) {
       streamPath: `/live/${babyUid}`,
       socket,
       rtmp: {},
-      broadcast: { subscribers: new Map() },
+      broadcast: { subscribers: new Map(), donePublish() {} },
     });
     if (!rejected) publishers.set(babyUid, socket);
     return !rejected;

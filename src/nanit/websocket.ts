@@ -224,6 +224,12 @@ export class NanitWebSocketClient {
     );
 
     return new Promise<void>((resolve, reject) => {
+      // Before the timer: an invalid address throws here, and must not leave the timer running.
+      const ws = this.ws = new WebSocket(url, {
+        headers: { 'Authorization': `token ${ucToken}` },
+        rejectUnauthorized: false,
+      });
+
       let settled = false;
       const timeout = setTimeout(() => {
         if (settled) return;
@@ -231,11 +237,6 @@ export class NanitWebSocketClient {
         reject(new Error(`Local WebSocket connection timeout after ${LOCAL_CONNECT_TIMEOUT_MS}ms`));
         ws.close();
       }, LOCAL_CONNECT_TIMEOUT_MS);
-
-      const ws = this.ws = new WebSocket(url, {
-        headers: { 'Authorization': `token ${ucToken}` },
-        rejectUnauthorized: false,
-      });
 
       this.ws.binaryType = 'arraybuffer';
 

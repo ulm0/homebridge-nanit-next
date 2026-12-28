@@ -174,3 +174,14 @@ test('a player that stays attached gets the camera back from another address', {
   await (await connect('publish', lanIp)).send('FROM-NEW-ADDRESS');
   assert.ok(await viewer.receives('FROM-NEW-ADDRESS'));
 });
+
+test('a connection that published two streams frees both when it closes', async (t) => {
+  const connect = await setup(t);
+  const second = message(20, Buffer.concat([str('publish'), num(3), nul, str('other')]));
+  await (await connect('publish', '127.0.0.1', [second])).close();
+  assert.equal(connect.server.isStreamActive('baby'), false);
+  const camera = await connect('publish');
+  const viewer = await connect('play');
+  await camera.send('FRAME-ONE');
+  assert.ok(await viewer.receives('FRAME-ONE'));
+});

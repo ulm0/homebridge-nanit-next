@@ -17,6 +17,7 @@ interface RtmpSession {
     publisher: RtmpSession | null;
     subscribers: Map<string, unknown>;
     broadcastMessage(packet: unknown): void;
+    donePublish(session: RtmpSession): void;
     /** node-media-server 4.4 only. */
     _destroyIfEmpty?(): void;
     /** node-media-server 4.4 only. */
@@ -40,7 +41,7 @@ function forwardPublisherOnly(session: RtmpSession): void {
  * node-media-server 4.4 keeps a lost publisher for 30 s so that it can resume for attached players.
  * With no players, a publisher taking over from another address in that time would be unreachable, so end it now.
  */
-function finishUnwatched({ broadcast }: RtmpSession): void {
+function finishUnwatched(broadcast: RtmpSession['broadcast']): void {
   if (broadcast.publisher?.socket.destroyed && broadcast.subscribers.size === 0) broadcast._finishPublish?.();
 }
 
@@ -175,7 +176,9 @@ export class LocalRtmpServer {
       });
       // Not the donePublish event: node-media-server 4.4 sends it 30 s late, or after the next publisher took over.
       rtmpSession.socket.once('close', () => {
-        finishUnwatched(rtmpSession);
+        // The library only ends the session's latest path; this one may be an earlier one.
+        broadcast.donePublish(rtmpSession);
+        finishUnwatched(broadcast);
         this.endStream(streamPath, rtmpSession);
       });
 
@@ -201,7 +204,7 @@ export class LocalRtmpServer {
     });
 
     // The event comes before the library removes the player.
-    this.nms.on('donePlay', (...args: unknown[]) => queueMicrotask(() => finishUnwatched(args[0] as RtmpSession)));
+    this.nms.on('donePlay', (...args: unknown[]) => queueMicrotask(() => finishUnwatched((args[0] as RtmpSession).broadcast)));
 
     this.nms.run();
     this._isRunning = true;

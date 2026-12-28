@@ -128,3 +128,14 @@ test('a connect overtaken while it fetches its token opens no socket', async t =
   assert.equal(ws.ws, null);
   await pending;
 });
+
+test('a mistyped local address falls back to the cloud without a late crash', async t => {
+  const { ws, net } = client(t, { local: true });
+  delete ws.connectLocal;
+  ws.api.getUcToken = async () => 'token';
+  ws.setCameraLocalIp('192.168.1.300');
+  await ws.connectAuto();
+  await advance(t, 15_000);
+  assert.deepEqual(net.attempts, ['cloud']);
+  assert.equal(ws.isConnected, true);
+});
