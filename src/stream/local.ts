@@ -11,6 +11,7 @@ export class LocalRtmpServer {
   private publisherIps = new Map<string, string>();
   private readonly allowedIps = new Set<string>(['127.0.0.1', '::1']);
   private readonly streamEndedListeners = new Set<(streamKey: string) => void>();
+  private readonly expectedPaths = new Set<string>();
 
   constructor(
     private readonly log: Logging,
@@ -20,6 +21,12 @@ export class LocalRtmpServer {
   /** Register an IP address that is allowed to publish RTMP streams. */
   addAllowedIp(ip: string): void {
     this.allowedIps.add(ip);
+  }
+
+  /** While expected, a publisher of this stream is accepted from any IP (the camera's DHCP lease may have changed). */
+  expectPublisher(streamKey: string, expected: boolean): void {
+    if (expected) this.expectedPaths.add(`/live/${streamKey}`);
+    else this.expectedPaths.delete(`/live/${streamKey}`);
   }
 
   get port(): number {
@@ -66,7 +73,7 @@ export class LocalRtmpServer {
         // Backward-compatible fallback: if no camera IPs were configured yet,
         // trust and learn the first publisher IP. This avoids breaking existing
         // setups that rely on auto-discovery.
-        if (this.allowedIps.size <= 2) {
+        if (this.allowedIps.size <= 2 || this.expectedPaths.has(streamPath)) {
           this.allowedIps.add(ip);
           this.log.warn(`RTMP publisher IP auto-allowed: ${ip}. Set camera localIp in config for stricter security.`);
         } else {

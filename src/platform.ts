@@ -199,6 +199,9 @@ export class NanitPlatform implements DynamicPlatformPlugin {
       if (localIp) {
         this.streamResolver.addAllowedCameraIp(localIp);
       }
+      if (cameraConfig?.localIp) {
+        this.streamResolver.pinCameraIp(baby.uid);
+      }
 
       const uuid = this.api.hap.uuid.generate(baby.camera_uid);
       this.discoveredUUIDs.push(uuid);
