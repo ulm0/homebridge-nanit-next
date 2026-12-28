@@ -5,7 +5,12 @@ import { pickPort } from 'pick-port';
 interface RtmpSession {
   socket: { destroyed?: boolean };
   rtmp: { onPacketCallback: (packet: unknown) => void };
-  broadcast: { publisher: unknown; broadcastMessage(packet: unknown): void };
+  broadcast: {
+    publisher: unknown;
+    broadcastMessage(packet: unknown): void;
+    /** node-media-server 4.4 only. */
+    _destroyIfEmpty?(): void;
+  };
 }
 
 /**
@@ -92,7 +97,9 @@ export class LocalRtmpServer {
       const session = args[0] as Record<string, unknown>;
       const streamPath = (typeof session?.streamPath === 'string' ? session.streamPath : args[1]) as string;
       if (!streamPath) return;
-      forwardPublisherOnly(session as unknown as RtmpSession);
+      const rtmpSession = session as unknown as RtmpSession;
+      forwardPublisherOnly(rtmpSession);
+      const { broadcast } = rtmpSession;
 
       // Extract the publisher's IP for allowlist check
       const socket = session?.socket as Record<string, unknown> | undefined;
@@ -121,6 +128,12 @@ export class LocalRtmpServer {
           );
         } else {
           this.log.warn(`RTMP publish rejected from unauthorized IP: ${ip} (stream: ${streamPath})`);
+          // The library still makes this session the publisher once this returns, so take it back.
+          queueMicrotask(() => {
+            if (broadcast.publisher !== rtmpSession) return;
+            broadcast.publisher = null;
+            broadcast._destroyIfEmpty?.();
+          });
           const destroy = (socket as Record<string, unknown> | undefined)?.destroy;
           if (typeof destroy === 'function') {
             (destroy as () => void).call(socket);

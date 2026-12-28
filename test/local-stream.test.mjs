@@ -25,6 +25,7 @@ async function setup(t, knownIps = ['10.0.0.5']) {
       streamPath: `/live/${babyUid}`,
       socket: { remoteAddress: ip, destroy() { rejected = true; } },
       rtmp: {},
+      broadcast: {},
     });
     return !rejected;
   };

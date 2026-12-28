@@ -9,7 +9,7 @@ import { LocalRtmpServer } from '../dist/stream/local.js';
 
 // Real RTMP clients against the real server: the access rules depend on node-media-server internals.
 const log = { debug() {}, info() {}, warn() {}, error() {} };
-const { eventEmitter } = createRequire(import.meta.url)('node-media-server/src/core/context.js');
+const { eventEmitter, broadcasts } = createRequire(import.meta.url)('node-media-server/src/core/context.js');
 const lanIp = Object.values(networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address;
 const noLan = !lanIp && 'no non-loopback interface';
 
@@ -48,12 +48,14 @@ async function setup(t) {
   server.addAllowedIp('203.0.113.1'); // a known camera, so strangers are not learned as the first publisher
   await server.start();
   const sockets = [];
-  t.after(() => {
+  t.after(async () => {
     for (const socket of sockets) socket.destroy();
+    await sleep(100); // session events are process-wide: let these fire before the next test listens
     server.nms.rtmpServer.tcpServer.close();
     eventEmitter.removeAllListeners();
+    broadcasts.clear(); // node-media-server 4.4 keeps a dropped publisher's broadcast for 30 s
   });
-  return async (command, host = '127.0.0.1', pipelined = []) => {
+  const connect = async (command, host = '127.0.0.1', pipelined = []) => {
     const received = [];
     const socket = net.connect({ host, port: server.port });
     sockets.push(socket);
@@ -73,6 +75,7 @@ async function setup(t) {
       },
     };
   };
+  return Object.assign(connect, { server });
 }
 
 test('only the publisher of a stream feeds it', async (t) => {
@@ -109,4 +112,16 @@ test('only this host can play a stream', { skip: noLan }, async (t) => {
   assert.ok(await local.receives('FRAME-TWO'));
   assert.equal(stranger.saw('FRAME-ONE'), false);
   assert.equal(stranger.saw('FRAME-TWO'), false);
+});
+
+test('a rejected publisher does not take the stream over', { skip: noLan }, async (t) => {
+  const connect = await setup(t);
+  let ended = 0;
+  connect.server.onStreamEnded(() => ended++);
+  await connect('publish', lanIp);
+  const camera = await connect('publish');
+  const viewer = await connect('play'); // joins after the camera, so nothing kept the stream alive for it
+  await camera.send('FRAME-ONE');
+  assert.ok(await viewer.receives('FRAME-ONE'));
+  assert.equal(ended, 0);
 });
