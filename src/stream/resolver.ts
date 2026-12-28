@@ -204,13 +204,14 @@ export class StreamResolver {
       }
 
       let ready = false;
-      this.rtmpServer.expectPublisher(streamKey, true);
       try {
         for (let attempt = 1; attempt <= StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS; attempt++) {
           if (shouldAbort?.()) {
             throw new Error('Local stream negotiation cancelled');
           }
           this.log.debug(`Requesting camera to publish locally (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS})...`);
+          // Only a camera that can receive the request opens the door to an unknown IP.
+          if (wsClient.isConnected) this.rtmpServer.expectPublisher(streamKey, true);
           try {
             await wsClient.startStreaming(rtmpUrl);
           } catch (err) {

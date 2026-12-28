@@ -85,7 +85,8 @@ export class LocalRtmpServer {
         : this.allowedIps.has(ip);
       let verified = true;
 
-      if (ip && !allowed) {
+      // A pinned stream also rejects a publisher whose address is unknown.
+      if ((ip || pinned) && !allowed) {
         // Backward-compatible fallback: if no camera IPs were configured yet,
         // trust and learn the first publisher IP. This avoids breaking existing
         // setups that rely on auto-discovery.
@@ -96,7 +97,7 @@ export class LocalRtmpServer {
           verified = false;
           this.log.warn(
             `RTMP publisher accepted from unknown IP ${ip} (stream: ${streamPath}). The address is not saved; `
-            + 'if it is your camera, reserve it in DHCP and set localIp.',
+            + 'if it is your camera, reserve it in DHCP and set its babyUid and localIp.',
           );
         } else {
           this.log.warn(`RTMP publish rejected from unauthorized IP: ${ip} (stream: ${streamPath})`);

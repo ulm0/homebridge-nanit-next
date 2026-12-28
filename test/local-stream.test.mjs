@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { NanitPlatform } from '../dist/platform.js';
 import { StreamResolver } from '../dist/stream/resolver.js';
 
 const log = { debug() {}, info() {}, warn() {}, error() {} };
@@ -28,7 +29,8 @@ async function setup(t, knownIps = ['10.0.0.5']) {
   };
   const end = (babyUid) => eventEmitter.emit('donePublish', { streamPath: `/live/${babyUid}` });
   /** Asks for the stream, running `onAsked` while the plugin is waiting for the camera to publish. */
-  const request = (onAsked) => resolver.getStreamSource('baby', {
+  const request = (onAsked, isConnected = true) => resolver.getStreamSource('baby', {
+    isConnected,
     async stopStreaming() {},
     async startStreaming() { onAsked(); },
   });
@@ -61,6 +63,7 @@ test('a camera with a configured localIp is only accepted from it', async (t) =>
   const { resolver, publish, request } = await setup(t, ['10.0.0.5', '10.0.0.7']);
   resolver.pinCameraIp('baby', '10.0.0.5');
   assert.equal(publish('baby', '10.0.0.7'), false); // known IP, but another camera's
+  assert.equal(publish('baby', undefined), false); // socket already reset: no address to check
   let stranger;
   await request(() => {
     stranger = publish('baby', '10.0.0.9');
@@ -73,4 +76,29 @@ test('the first publisher is still learned when no camera IP is known', async (t
   const { publish, request, found } = await setup(t, []);
   await request(() => publish('baby', '10.0.0.9'));
   assert.deepEqual(found, [['baby', '10.0.0.9']]);
+});
+
+test('an unknown IP is rejected when the camera cannot be asked to publish', async (t) => {
+  const { publish, request } = await setup(t);
+  let stranger;
+  await request(() => {
+    stranger = publish('baby', '10.0.0.9');
+    publish('baby', '10.0.0.5');
+  }, false);
+  assert.equal(stranger, false);
+});
+
+test('configured addresses apply before the RTMP server starts listening', async () => {
+  const api = { hap: {}, user: { storagePath: () => '/nonexistent' }, on() {} };
+  const platform = new NanitPlatform(log, { cameras: [{ babyUid: 'baby', localIp: '10.0.0.5' }, { localIp: '10.0.0.6' }] }, api);
+  const calls = [];
+  platform.auth = { refreshToken: 'x', async initialize() {}, async ensureValidToken() {} };
+  platform.nanitApi = { async getBabies() { return [{ uid: 'baby' }]; } };
+  platform.streamResolver = {
+    addAllowedCameraIp: (ip) => calls.push(['allow', ip]),
+    pinCameraIp: (uid, ip) => calls.push(['pin', uid, ip]),
+    async initialize() { throw new Error('listening'); },
+  };
+  await assert.rejects(platform.discoverDevices(), /listening/);
+  assert.deepEqual(calls, [['allow', '10.0.0.5'], ['pin', 'baby', '10.0.0.5'], ['allow', '10.0.0.6']]);
 });
