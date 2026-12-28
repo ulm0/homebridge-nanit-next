@@ -34,6 +34,8 @@ export class NanitWebSocketClient {
   private _isConnected = false;
   private destroyed = false;
   private connectionMode: 'cloud' | 'local' = 'cloud';
+  private autoConnect = false;
+  private unansweredPolls = 0;
 
   private state: CameraState = {
     sensors: {},
@@ -121,6 +123,8 @@ export class NanitWebSocketClient {
   }
 
   async connectAuto(): Promise<void> {
+    this.autoConnect = true;
+    const attempt = this.reconnectAttempt;
     if (Date.now() < this.preferCloudUntilMs) {
       await this.connect('cloud');
       return;
@@ -135,6 +139,8 @@ export class NanitWebSocketClient {
       } catch (err) {
         this.log.info('Local connection validation failed, falling back to cloud');
         this.disconnect();
+        // Local and cloud count as one attempt in the reconnect backoff.
+        this.reconnectAttempt = attempt;
         this.log.debug('Local validation error:', err);
       }
     } else {
@@ -324,6 +330,7 @@ export class NanitWebSocketClient {
   }
 
   private onMessage(data: Uint8Array): void {
+    this.unansweredPolls = 0;
     try {
       const msg = decodeMessage(data);
       const type = msg.type as string;
@@ -593,7 +600,15 @@ export class NanitWebSocketClient {
     }, WS_KEEPALIVE_INTERVAL_MS);
     // Local firmware may not push sensor updates unless explicitly queried.
     if (this.connectionMode === 'local') {
+      this.unansweredPolls = 0;
       this.sensorPollTimer = setInterval(() => {
+        // A camera that left this address never closes the socket, and TCP takes minutes to notice.
+        if (this.unansweredPolls >= 2) {
+          this.log.warn('No answer from the camera on the local WebSocket, dropping it');
+          this.ws?.terminate();
+          return;
+        }
+        this.unansweredPolls++;
         void this.requestSensorState();
       }, 60_000);
     }
@@ -623,7 +638,7 @@ export class NanitWebSocketClient {
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       try {
-        await this.connect(this.connectionMode);
+        await (this.autoConnect ? this.connectAuto() : this.connect(this.connectionMode));
       } catch {
         // onDisconnected will schedule next reconnect
       }
