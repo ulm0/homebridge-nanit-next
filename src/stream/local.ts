@@ -1,6 +1,30 @@
 import type { Logging } from 'homebridge';
 import { pickPort } from 'pick-port';
 
+/** The parts of a node-media-server session that the media guard uses. */
+interface RtmpSession {
+  socket: { destroyed?: boolean };
+  rtmp: { onPacketCallback: (packet: unknown) => void };
+  broadcast: {
+    publisher: unknown;
+    broadcastMessage(packet: unknown): void;
+    /** node-media-server 4.4 only. */
+    _destroyIfEmpty?(): void;
+  };
+}
+
+/**
+ * node-media-server forwards media from any session on a path, players and rejected publishers included.
+ * Only the path's publisher, while its connection is open, may feed it.
+ */
+function forwardPublisherOnly(session: RtmpSession): void {
+  session.rtmp.onPacketCallback = (packet) => {
+    if (session.broadcast.publisher === session && !session.socket.destroyed) {
+      session.broadcast.broadcastMessage(packet);
+    }
+  };
+}
+
 export class LocalRtmpServer {
   private _port = 0;
   private _isRunning = false;
@@ -73,6 +97,9 @@ export class LocalRtmpServer {
       const session = args[0] as Record<string, unknown>;
       const streamPath = (typeof session?.streamPath === 'string' ? session.streamPath : args[1]) as string;
       if (!streamPath) return;
+      const rtmpSession = session as unknown as RtmpSession;
+      forwardPublisherOnly(rtmpSession);
+      const { broadcast } = rtmpSession;
 
       // Extract the publisher's IP for allowlist check
       const socket = session?.socket as Record<string, unknown> | undefined;
@@ -101,6 +128,12 @@ export class LocalRtmpServer {
           );
         } else {
           this.log.warn(`RTMP publish rejected from unauthorized IP: ${ip} (stream: ${streamPath})`);
+          // The library still makes this session the publisher once this returns, so take it back.
+          queueMicrotask(() => {
+            if (broadcast.publisher !== rtmpSession) return;
+            broadcast.publisher = null;
+            broadcast._destroyIfEmpty?.();
+          });
           const destroy = (socket as Record<string, unknown> | undefined)?.destroy;
           if (typeof destroy === 'function') {
             (destroy as () => void).call(socket);
@@ -125,6 +158,16 @@ export class LocalRtmpServer {
         for (const resolve of waiters) resolve();
         this.streamWaiters.delete(streamPath);
       }
+    });
+
+    // Only FFmpeg on this host plays the stream; anyone else on the LAN would get the camera feed.
+    this.nms.on('prePlay', (...args: unknown[]) => {
+      const session = args[0] as RtmpSession & { streamPath: string; socket: { remoteAddress?: string; destroy(): void } };
+      forwardPublisherOnly(session);
+      const ip = session.socket.remoteAddress?.replace(/^::ffff:/, '') ?? '';
+      if (ip === '127.0.0.1' || ip === '::1') return;
+      this.log.warn(`RTMP play rejected from ${ip || 'unknown address'} (stream: ${session.streamPath})`);
+      session.socket.destroy();
     });
 
     this.nms.on('donePublish', (...args: unknown[]) => {
