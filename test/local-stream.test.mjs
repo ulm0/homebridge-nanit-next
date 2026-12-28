@@ -24,6 +24,7 @@ async function setup(t, knownIps = ['10.0.0.5']) {
     eventEmitter.emit('prePublish', {
       streamPath: `/live/${babyUid}`,
       socket: { remoteAddress: ip, destroy() { rejected = true; } },
+      rtmp: {},
     });
     return !rejected;
   };
