@@ -24,9 +24,6 @@ export class StreamResolver {
    */
   private readonly negotiationLocks = new Map<string, Promise<StreamInfo>>();
 
-  /** Cameras with a configured localIp: only that IP may publish their stream. */
-  private readonly pinnedCameras = new Set<string>();
-
   constructor(
     private readonly log: Logging,
     private readonly api: NanitApiClient,
@@ -50,8 +47,9 @@ export class StreamResolver {
     this.rtmpServer.addAllowedIp(ip);
   }
 
-  pinCameraIp(babyUid: string): void {
-    this.pinnedCameras.add(babyUid);
+  /** A camera with a configured localIp: only that IP may publish its stream. */
+  pinCameraIp(babyUid: string, ip: string): void {
+    this.rtmpServer.pinPublisher(babyUid, ip);
   }
 
   /** True when a local stream negotiation (stop/start/wait) for `babyUid` is in progress. */
@@ -206,7 +204,7 @@ export class StreamResolver {
       }
 
       let ready = false;
-      this.rtmpServer.expectPublisher(streamKey, !this.pinnedCameras.has(babyUid));
+      this.rtmpServer.expectPublisher(streamKey, true);
       try {
         for (let attempt = 1; attempt <= StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS; attempt++) {
           if (shouldAbort?.()) {
