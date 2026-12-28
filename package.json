@@ -2,7 +2,7 @@
   "name": "homebridge-nanit-next",
   "displayName": "Nanit for Homebridge",
   "type": "module",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Homebridge plugin for Nanit baby cameras with native HomeKit integration: live streaming (local/cloud/auto), camera audio listen-in, night light (with brightness), sound machine (volume + 4 tracks), night vision, sleep mode, status light, microphone mute, and temperature/humidity sensors.",
   "author": "ulm0",
   "license": "MIT",
