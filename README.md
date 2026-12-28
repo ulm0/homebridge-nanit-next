@@ -192,6 +192,9 @@ npm install
 # Build
 npm run build
 
+# Test (builds first)
+npm test
+
 # Link for local testing
 npm link
 
