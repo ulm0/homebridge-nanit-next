@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { NanitPlatform } from '../dist/platform.js';
@@ -19,17 +20,22 @@ async function setup(t, knownIps = ['10.0.0.5']) {
     resolver.rtmpServer.nms.rtmpServer.tcpServer.close();
     eventEmitter.removeAllListeners();
   });
+  const publishers = new Map();
   const publish = (babyUid, ip) => {
     let rejected = false;
+    const socket = Object.assign(new EventEmitter(), {
+      remoteAddress: ip, setTimeout() {}, destroy() { rejected = true; },
+    });
     eventEmitter.emit('prePublish', {
       streamPath: `/live/${babyUid}`,
-      socket: { remoteAddress: ip, destroy() { rejected = true; } },
+      socket,
       rtmp: {},
-      broadcast: {},
+      broadcast: { subscribers: new Map(), donePublish() {} },
     });
+    if (!rejected) publishers.set(babyUid, socket);
     return !rejected;
   };
-  const end = (babyUid) => eventEmitter.emit('donePublish', { streamPath: `/live/${babyUid}` });
+  const end = (babyUid) => publishers.get(babyUid).emit('close');
   /** Asks for the stream, running `onAsked` while the plugin is waiting for the camera to publish. */
   const request = (onAsked, isConnected = true) => resolver.getStreamSource('baby', {
     isConnected,

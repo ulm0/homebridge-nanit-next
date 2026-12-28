@@ -1,15 +1,27 @@
 import type { Logging } from 'homebridge';
 import { pickPort } from 'pick-port';
 
+/** A camera that lost its address never closes the connection; its video stops for good. */
+const PUBLISHER_IDLE_TIMEOUT_MS = 15_000;
+
 /** The parts of a node-media-server session that the media guard uses. */
 interface RtmpSession {
-  socket: { destroyed?: boolean };
+  socket: {
+    destroyed?: boolean;
+    destroy(): void;
+    setTimeout(ms: number, onTimeout: () => void): void;
+    once(event: 'close', listener: () => void): void;
+  };
   rtmp: { onPacketCallback: (packet: unknown) => void };
   broadcast: {
-    publisher: unknown;
+    publisher: RtmpSession | null;
+    subscribers: Map<string, unknown>;
     broadcastMessage(packet: unknown): void;
+    donePublish(session: RtmpSession): void;
     /** node-media-server 4.4 only. */
     _destroyIfEmpty?(): void;
+    /** node-media-server 4.4 only. */
+    _finishPublish?(): void;
   };
 }
 
@@ -25,11 +37,20 @@ function forwardPublisherOnly(session: RtmpSession): void {
   };
 }
 
+/**
+ * node-media-server 4.4 keeps a lost publisher for 30 s so that it can resume for attached players.
+ * With no players, a publisher taking over from another address in that time would be unreachable, so end it now.
+ */
+function finishUnwatched(broadcast: RtmpSession['broadcast']): void {
+  if (broadcast.publisher?.socket.destroyed && broadcast.subscribers.size === 0) broadcast._finishPublish?.();
+}
+
 export class LocalRtmpServer {
   private _port = 0;
   private _isRunning = false;
   private nms: InstanceType<typeof import('node-media-server').default> | null = null;
-  private activeStreams = new Set<string>();
+  /** Stream path → the session publishing it. */
+  private activeStreams = new Map<string, RtmpSession>();
   private streamWaiters = new Map<string, Array<() => void>>();
   /** Maps stream path → publisher IP (extracted from the RTMP session remote address) */
   private publisherIps = new Map<string, string>();
@@ -147,7 +168,19 @@ export class LocalRtmpServer {
         return;
       }
       this.log.debug(`RTMP stream publishing: ${streamPath}`);
-      this.activeStreams.add(streamPath);
+      this.activeStreams.set(streamPath, rtmpSession);
+
+      rtmpSession.socket.setTimeout(PUBLISHER_IDLE_TIMEOUT_MS, () => {
+        this.log.warn(`RTMP publisher sent nothing for ${PUBLISHER_IDLE_TIMEOUT_MS / 1000}s, closing it: ${streamPath}`);
+        rtmpSession.socket.destroy();
+      });
+      // Not the donePublish event: node-media-server 4.4 sends it 30 s late, or after the next publisher took over.
+      rtmpSession.socket.once('close', () => {
+        // The library only ends the session's latest path; this one may be an earlier one.
+        broadcast.donePublish(rtmpSession);
+        finishUnwatched(broadcast);
+        this.endStream(streamPath, rtmpSession);
+      });
 
       if (ip && verified) {
         this.publisherIps.set(streamPath, ip);
@@ -170,25 +203,26 @@ export class LocalRtmpServer {
       session.socket.destroy();
     });
 
-    this.nms.on('donePublish', (...args: unknown[]) => {
-      const session = args[0] as Record<string, unknown>;
-      const streamPath = (typeof session?.streamPath === 'string' ? session.streamPath : args[1]) as string;
-      if (!streamPath) return;
-      this.log.debug(`RTMP stream ended: ${streamPath}`);
-      this.activeStreams.delete(streamPath);
-      this.publisherIps.delete(streamPath);
-
-      const streamKey = streamPath.replace(/^\/live\//, '');
-      for (const listener of this.streamEndedListeners) {
-        try { listener(streamKey); } catch { /* ignore listener errors */ }
-      }
-    });
+    // The event comes before the library removes the player.
+    this.nms.on('donePlay', (...args: unknown[]) => queueMicrotask(() => finishUnwatched((args[0] as RtmpSession).broadcast)));
 
     this.nms.run();
     this._isRunning = true;
     this.log.info(`Local RTMP server started on port ${this._port}`);
 
     return this._port;
+  }
+
+  private endStream(streamPath: string, session: RtmpSession): void {
+    if (this.activeStreams.get(streamPath) !== session) return;
+    this.log.debug(`RTMP stream ended: ${streamPath}`);
+    this.activeStreams.delete(streamPath);
+    this.publisherIps.delete(streamPath);
+
+    const streamKey = streamPath.replace(/^\/live\//, '');
+    for (const listener of this.streamEndedListeners) {
+      try { listener(streamKey); } catch { /* ignore listener errors */ }
+    }
   }
 
   /** Called with the stream key whenever a publisher stops pushing. Returns an unsubscribe function. */

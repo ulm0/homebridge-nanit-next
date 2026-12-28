@@ -9,7 +9,7 @@ import { LocalRtmpServer } from '../dist/stream/local.js';
 
 // Real RTMP clients against the real server: the access rules depend on node-media-server internals.
 const log = { debug() {}, info() {}, warn() {}, error() {} };
-const { eventEmitter, broadcasts } = createRequire(import.meta.url)('node-media-server/src/core/context.js');
+const { eventEmitter, broadcasts, sessions } = createRequire(import.meta.url)('node-media-server/src/core/context.js');
 const lanIp = Object.values(networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address;
 const noLan = !lanIp && 'no non-loopback interface';
 
@@ -67,6 +67,7 @@ async function setup(t) {
     const saw = (marker) => Buffer.concat(received).includes(marker);
     return {
       saw,
+      close() { socket.destroy(); return sleep(100); },
       async send(marker) { socket.write(frame(marker)); await sleep(100); },
       /** Waits for the server to deliver the marker, for up to 2 s. */
       async receives(marker) {
@@ -124,4 +125,63 @@ test('a rejected publisher does not take the stream over', { skip: noLan }, asyn
   await camera.send('FRAME-ONE');
   assert.ok(await viewer.receives('FRAME-ONE'));
   assert.equal(ended, 0);
+});
+
+test('a stream ends as soon as its publisher disconnects', async (t) => {
+  const connect = await setup(t);
+  let ended = 0;
+  connect.server.onStreamEnded(() => ended++);
+  const camera = await connect('publish');
+  assert.equal(connect.server.isStreamActive('baby'), true);
+  await camera.close();
+  assert.equal(connect.server.isStreamActive('baby'), false);
+  assert.equal(ended, 1);
+});
+
+test('a camera that comes back from another address keeps its stream', { skip: noLan }, async (t) => {
+  const connect = await setup(t);
+  let ended = 0;
+  connect.server.onStreamEnded(() => ended++);
+  const before = await connect('publish');
+  const leaving = await connect('play');
+  await before.close();
+  await leaving.close();
+  connect.server.expectPublisher('baby', true);
+  const camera = await connect('publish', lanIp);
+  assert.equal(connect.server.isStreamActive('baby'), true);
+  assert.equal(ended, 1);
+  const viewer = await connect('play');
+  await camera.send('FROM-NEW-ADDRESS');
+  assert.ok(await viewer.receives('FROM-NEW-ADDRESS'));
+});
+
+test('a publisher that goes silent is dropped', async (t) => {
+  const connect = await setup(t);
+  await connect('publish');
+  const { socket } = [...sessions.values()].find((session) => session.isPublisher && !session.socket.destroyed);
+  assert.equal(socket.timeout, 15_000);
+  socket.emit('timeout'); // what Node does after 15 s without data
+  await sleep(100);
+  assert.equal(connect.server.isStreamActive('baby'), false);
+});
+
+test('a player that stays attached gets the camera back from another address', { skip: noLan }, async (t) => {
+  const connect = await setup(t);
+  const before = await connect('publish');
+  const viewer = await connect('play');
+  await before.close();
+  connect.server.expectPublisher('baby', true);
+  await (await connect('publish', lanIp)).send('FROM-NEW-ADDRESS');
+  assert.ok(await viewer.receives('FROM-NEW-ADDRESS'));
+});
+
+test('a connection that published two streams frees both when it closes', async (t) => {
+  const connect = await setup(t);
+  const second = message(20, Buffer.concat([str('publish'), num(3), nul, str('other')]));
+  await (await connect('publish', '127.0.0.1', [second])).close();
+  assert.equal(connect.server.isStreamActive('baby'), false);
+  const camera = await connect('publish');
+  const viewer = await connect('play');
+  await camera.send('FRAME-ONE');
+  assert.ok(await viewer.receives('FRAME-ONE'));
 });

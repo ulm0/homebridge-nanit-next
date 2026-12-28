@@ -225,12 +225,9 @@ export class NanitPlatform implements DynamicPlatformPlugin {
       this.wsClientsByBabyUid.set(baby.uid, wsClient);
 
       const streamMode = this.pluginConfig.streamMode ?? 'auto';
-      if (streamMode === 'auto') {
-        wsClient.connectAuto().catch(err => this.log.error(`WebSocket connect failed for ${displayName}:`, err));
-      } else {
-        wsClient.connect(streamMode === 'local' ? 'local' : 'cloud')
-          .catch(err => this.log.error(`WebSocket connect failed for ${displayName}:`, err));
-      }
+      // In local mode too, a stale camera address must not cut off control: the video stays local.
+      (streamMode === 'cloud' ? wsClient.connect('cloud') : wsClient.connectAuto())
+        .catch(err => this.log.error(`WebSocket connect failed for ${displayName}:`, err));
 
       const existingAccessory = this.accessories.get(uuid);
 
