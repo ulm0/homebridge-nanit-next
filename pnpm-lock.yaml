@@ -13,13 +13,13 @@ importers:
         version: 2.2.5
       node-media-server:
         specifier: ^4.2.8
-        version: 4.2.8
+        version: 4.2.8(supports-color@5.5.0)
       pick-port:
         specifier: ^2.2.1
-        version: 2.2.1
+        version: 2.2.1(supports-color@5.5.0)
       protobufjs:
-        specifier: ^8.7.1
-        version: 8.7.1
+        specifier: ^8.8.0
+        version: 8.8.0
       ws:
         specifier: ^8.21.0
         version: 8.21.0
@@ -32,7 +32,7 @@ importers:
         version: 8.18.1
       homebridge:
         specifier: ^2.2.1
-        version: 2.2.1
+        version: 2.2.1(supports-color@5.5.0)
       nodemon:
         specifier: ^3.1.14
         version: 3.1.14
@@ -666,8 +666,8 @@ packages:
     resolution: {integrity: sha512-V7+vQEJ06Z+c5tSye8S+nHUfI51xoXIXjHQ99cQtKUkQqqO1kO/KCJUfZXuB47h/YBlDhah2H3hdUGXn8ie0oA==}
     engines: {node: '>=8.6'}
 
-  protobufjs@8.7.1:
-    resolution: {integrity: sha512-agdGHrXNTv0IrYscJPDou/PlEJk1c/hBZ9o/B5NH2i/nSPtPqacNxzgwf1CebXxFMjMrZH5sqv9uQuw96aGt/A==}
+  protobufjs@8.8.0:
+    resolution: {integrity: sha512-N3xhQ5yyBx3vQq4gubBfASzYhJGNzeDbjqBpu61g7UVylsN/qyffU96TKWD3GbbLOKF82VGNRNvv1+BFgE31Eg==}
     engines: {node: '>=12.0.0'}
 
   proxy-addr@2.0.7:
@@ -859,7 +859,7 @@ packages:
 
 snapshots:
 
-  '@homebridge/ciao@1.3.10':
+  '@homebridge/ciao@1.3.10(supports-color@5.5.0)':
     dependencies:
       debug: 4.4.3(supports-color@5.5.0)
       fast-deep-equal: 3.1.3
@@ -877,9 +877,9 @@ snapshots:
       safe-buffer: 5.2.1
       xml2js: 0.6.2
 
-  '@homebridge/hap-nodejs@2.1.9':
+  '@homebridge/hap-nodejs@2.1.9(supports-color@5.5.0)':
     dependencies:
-      '@homebridge/ciao': 1.3.10
+      '@homebridge/ciao': 1.3.10(supports-color@5.5.0)
       '@homebridge/dbus-native': 0.7.7
       bonjour-hap: 3.10.4
       debug: 4.4.3(supports-color@5.5.0)
@@ -1037,11 +1037,11 @@ snapshots:
 
   binary-extensions@2.3.0: {}
 
-  body-parser@1.20.5:
+  body-parser@1.20.5(supports-color@5.5.0):
     dependencies:
       bytes: 3.1.2
       content-type: 1.0.5
-      debug: 2.6.9
+      debug: 2.6.9(supports-color@5.5.0)
       depd: 2.0.0
       destroy: 1.2.0
       http-errors: 2.0.1
@@ -1115,9 +1115,11 @@ snapshots:
       object-assign: 4.1.1
       vary: 1.1.2
 
-  debug@2.6.9:
+  debug@2.6.9(supports-color@5.5.0):
     dependencies:
       ms: 2.0.0
+    optionalDependencies:
+      supports-color: 5.5.0
 
   debug@4.4.3(supports-color@5.5.0):
     dependencies:
@@ -1179,21 +1181,21 @@ snapshots:
 
   express-unless@2.1.3: {}
 
-  express@4.22.2:
+  express@4.22.2(supports-color@5.5.0):
     dependencies:
       accepts: 1.3.8
       array-flatten: 1.1.1
-      body-parser: 1.20.5
+      body-parser: 1.20.5(supports-color@5.5.0)
       content-disposition: 0.5.4
       content-type: 1.0.5
       cookie: 0.7.2
       cookie-signature: 1.0.7
-      debug: 2.6.9
+      debug: 2.6.9(supports-color@5.5.0)
       depd: 2.0.0
       encodeurl: 2.0.0
       escape-html: 1.0.3
       etag: 1.8.1
-      finalhandler: 1.3.2
+      finalhandler: 1.3.2(supports-color@5.5.0)
       fresh: 0.5.2
       http-errors: 2.0.1
       merge-descriptors: 1.0.3
@@ -1205,8 +1207,8 @@ snapshots:
       qs: 6.15.2
       range-parser: 1.2.1
       safe-buffer: 5.2.1
-      send: 0.19.2
-      serve-static: 1.16.3
+      send: 0.19.2(supports-color@5.5.0)
+      serve-static: 1.16.3(supports-color@5.5.0)
       setprototypeof: 1.2.0
       statuses: 2.0.2
       type-is: 1.6.18
@@ -1223,9 +1225,9 @@ snapshots:
     dependencies:
       to-regex-range: 5.0.1
 
-  finalhandler@1.3.2:
+  finalhandler@1.3.2(supports-color@5.5.0):
     dependencies:
-      debug: 2.6.9
+      debug: 2.6.9(supports-color@5.5.0)
       encodeurl: 2.0.0
       escape-html: 1.0.3
       on-finished: 2.4.1
@@ -1296,9 +1298,9 @@ snapshots:
 
   hexy@0.4.0: {}
 
-  homebridge@2.2.1:
+  homebridge@2.2.1(supports-color@5.5.0):
     dependencies:
-      '@homebridge/hap-nodejs': 2.1.9
+      '@homebridge/hap-nodejs': 2.1.9(supports-color@5.5.0)
       '@matter/main': 0.17.6
       chalk: 5.6.2
       commander: 15.0.0
@@ -1430,10 +1432,10 @@ snapshots:
 
   negotiator@0.6.3: {}
 
-  node-media-server@4.2.8:
+  node-media-server@4.2.8(supports-color@5.5.0):
     dependencies:
       cors: 2.8.6
-      express: 4.22.2
+      express: 4.22.2(supports-color@5.5.0)
       express-jwt: 8.5.1
       jsonwebtoken: 9.0.3
       ws: 8.21.0
@@ -1485,7 +1487,7 @@ snapshots:
     dependencies:
       through: 2.3.8
 
-  pick-port@2.2.1:
+  pick-port@2.2.1(supports-color@5.5.0):
     dependencies:
       debug: 4.4.3(supports-color@5.5.0)
     transitivePeerDependencies:
@@ -1493,7 +1495,7 @@ snapshots:
 
   picomatch@2.3.2: {}
 
-  protobufjs@8.7.1:
+  protobufjs@8.8.0:
     dependencies:
       long: 5.3.2
 
@@ -1540,9 +1542,9 @@ snapshots:
 
   semver@7.8.5: {}
 
-  send@0.19.2:
+  send@0.19.2(supports-color@5.5.0):
     dependencies:
-      debug: 2.6.9
+      debug: 2.6.9(supports-color@5.5.0)
       depd: 2.0.0
       destroy: 1.2.0
       encodeurl: 2.0.0
@@ -1558,12 +1560,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  serve-static@1.16.3:
+  serve-static@1.16.3(supports-color@5.5.0):
     dependencies:
       encodeurl: 2.0.0
       escape-html: 1.0.3
       parseurl: 1.3.3
-      send: 0.19.2
+      send: 0.19.2(supports-color@5.5.0)
     transitivePeerDependencies:
       - supports-color
 
