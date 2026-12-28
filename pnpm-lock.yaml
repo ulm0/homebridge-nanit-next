@@ -12,11 +12,11 @@ importers:
         specifier: ^2.2.5
         version: 2.3.1
       node-media-server:
-        specifier: ^4.4.8
+        specifier: ^4.2.8
         version: 4.4.8(supports-color@5.5.0)
       pick-port:
-        specifier: ^2.2.1
-        version: 2.2.1(supports-color@5.5.0)
+        specifier: ^2.3.0
+        version: 2.3.0(supports-color@5.5.0)
       protobufjs:
         specifier: ^8.7.1
         version: 8.8.1
@@ -25,7 +25,7 @@ importers:
         version: 8.23.4
     devDependencies:
       '@types/node':
-        specifier: ^26.6.12
+        specifier: ^26.1.1
         version: 26.6.12
       '@types/ws':
         specifier: ^8.18.1
@@ -664,9 +664,9 @@ packages:
   path-to-regexp@8.4.2:
     resolution: {integrity: sha512-qRcuIdP69NPm4qbACK+aDogI5CBDMi1jKe0ry5rSQJz8JVLsC7jV8XpiJjGRLLol3N+R5ihGYcrPLTno6pAdBA==}
 
-  pick-port@2.2.1:
-    resolution: {integrity: sha512-uc29LvLYMTwN8chzRVwv8D9rkIa3hj7rvjX57JeBJ3VJpWK/3j0BxuZ5VwklAEgulpiDtPfxbwnaH952MyDBCQ==}
-    engines: {node: '>=22'}
+  pick-port@2.3.0:
+    resolution: {integrity: sha512-yCkP3HH6JI9p3gtkUP7iS3bsYtte3Pw/RMUX/hiC8VzlHFwAddweP0YMZM94daS/met8hYuYdhvH33GGElUXBw==}
+    engines: {node: '>=22.12'}
 
   picomatch@2.3.2:
     resolution: {integrity: sha512-V7+vQEJ06Z+c5tSye8S+nHUfI51xoXIXjHQ99cQtKUkQqqO1kO/KCJUfZXuB47h/YBlDhah2H3hdUGXn8ie0oA==}
@@ -1486,7 +1486,7 @@ snapshots:
 
   path-to-regexp@8.4.2: {}
 
-  pick-port@2.2.1(supports-color@5.5.0):
+  pick-port@2.3.0(supports-color@5.5.0):
     dependencies:
       debug: 4.4.3(supports-color@5.5.0)
     transitivePeerDependencies:
