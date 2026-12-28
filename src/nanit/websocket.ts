@@ -12,6 +12,20 @@ import type { NanitApiClient } from './api.js';
 import { encodeMessage, decodeMessage, loadProto } from './protobuf/index.js';
 import type { CameraState, CameraStateListener, SensorState } from './types.js';
 
+/** The camera answered, and the answer was no. Not the same as an answer that comes too late. */
+export class RequestRefusedError extends Error {
+  constructor(readonly statusCode: number, statusMessage: unknown) {
+    super(`Request failed: ${statusCode} ${statusMessage ?? ''}`);
+  }
+}
+
+/** The request never left: there is no link to send it over. */
+export class NotConnectedError extends Error {
+  constructor() {
+    super('WebSocket not connected');
+  }
+}
+
 interface PendingRequest {
   resolve: (response: Record<string, unknown>) => void;
   reject: (error: Error) => void;
@@ -327,6 +341,8 @@ export class NanitWebSocketClient {
 
     this._isConnected = false;
     this.stopKeepalive();
+    // The camera can be switched on or off while the link is down
+    this.state.sleepMode = undefined;
     this.emitStateChange({ isConnected: false });
 
     for (const [id, pending] of this.pendingRequests) {
@@ -439,9 +455,7 @@ export class NanitWebSocketClient {
       if (statusCode === 200) {
         pending.resolve(response);
       } else {
-        pending.reject(new Error(
-          `Request failed: ${statusCode} ${response.statusMessage ?? ''}`,
-        ));
+        pending.reject(new RequestRefusedError(statusCode, response.statusMessage));
       }
     }
 
@@ -685,9 +699,53 @@ export class NanitWebSocketClient {
     }
 
     try {
+      await this.getSettings();
+    } catch (err) {
+      this.log.debug('Failed to get initial settings:', err);
+    }
+
+    try {
       await this.enableSensorPush();
     } catch (err) {
       this.log.debug('Failed to enable sensor push:', err);
+    }
+  }
+
+  /**
+   * Reads the camera's settings. The response goes through processSettings like a
+   * pushed PUT_SETTINGS, so currentState (sleepMode among others) is up to date after it.
+   * Without an answer the remembered sleep mode is forgotten: it may no longer be true.
+   */
+  async getSettings(): Promise<void> {
+    try {
+      await this.sendRequest('GET_SETTINGS', { getSettings: { all: true } });
+    } catch (err) {
+      this.state.sleepMode = undefined;
+      throw err;
+    }
+  }
+
+  /**
+   * True only when the camera itself answers that it is in sleep mode. It is asked only when it was
+   * last known to sleep, and an old "asleep" in memory never counts on its own.
+   */
+  async confirmSleepMode(): Promise<boolean> {
+    if (this.state.sleepMode !== true) return false;
+    try {
+      await this.getSettings();
+    } catch (err) {
+      this.log.debug('Could not confirm sleep mode with the camera:', err);
+    }
+    return this.state.sleepMode === true;
+  }
+
+  /** True when the camera answers a request at all, even with a refusal, as it does in sleep mode. */
+  async isAnswering(): Promise<boolean> {
+    try {
+      await this.sendRequest('GET_SENSOR_DATA', { getSensorData: { all: true } });
+      return true;
+    } catch (err) {
+      return err instanceof RequestRefusedError;
     }
   }
 
@@ -736,7 +794,7 @@ export class NanitWebSocketClient {
   ): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('WebSocket not connected'));
+        reject(new NotConnectedError());
         return;
       }
 

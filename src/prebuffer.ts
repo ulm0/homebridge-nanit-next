@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import type { Logging } from 'homebridge';
 import type { CameraRecordingConfiguration } from 'homebridge';
 import type { StreamResolver } from './stream/resolver.js';
-import type { NanitWebSocketClient } from './nanit/websocket.js';
+import { RequestRefusedError, type NanitWebSocketClient } from './nanit/websocket.js';
 import { findFfmpeg } from './utils.js';
 import { HKSV_PREBUFFER_MS } from './settings.js';
 
@@ -14,6 +14,8 @@ export interface FMp4Segment {
 const RESTART_DELAYS_MS = [10_000, 30_000, 60_000, 120_000];
 const WS_WAIT_POLL_MS = 2_000;
 const WS_WAIT_MAX_MS = 30_000;
+// How often to re-read the camera's settings while it is in sleep mode
+const SLEEP_RECHECK_MS = 300_000;
 
 /**
  * Reads an fMP4 stream from FFmpeg stdout and splits it into ISO BMFF boxes.
@@ -28,6 +30,11 @@ export class NanitPrebuffer {
   private destroyed = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartAttempt = 0;
+  private sleepTimer: ReturnType<typeof setTimeout> | null = null;
+  private pausedFor: 'sleep' | 'unreachable' | null = null;
+  private linkLost = false;
+  /** Number of the latest start(): a launch that carries an older number must end. */
+  private run = 0;
   /** Where the running prebuffer FFmpeg reads from; null while it is not running. */
   private streamSource: 'local' | 'cloud' | null = null;
   private config: CameraRecordingConfiguration | undefined;
@@ -43,6 +50,15 @@ export class NanitPrebuffer {
     private readonly debug: boolean = false,
   ) {
     this.videoProcessor = findFfmpeg();
+
+    // While paused for sleep mode, a pushed PUT_SETTINGS turning it off resumes at once
+    wsClient.onStateChange((partial) => {
+      if (partial.sleepMode === false && this.sleepTimer) {
+        clearTimeout(this.sleepTimer);
+        this.sleepTimer = null;
+        this.launch();
+      }
+    });
   }
 
   setRecordingConfiguration(config: CameraRecordingConfiguration | undefined): void {
@@ -82,11 +98,10 @@ export class NanitPrebuffer {
   async start(): Promise<void> {
     if (this.active || this.destroyed) return;
     this.active = true;
+    this.run++;
     this.restartAttempt = 0;
     this.log.debug(`[${this.cameraName}] Starting HKSV prebuffer`);
-    this.launchFfmpeg().catch(err => {
-      this.log.error(`[${this.cameraName}] Prebuffer unexpected error:`, err);
-    });
+    this.launch();
   }
 
   stop(): void {
@@ -98,6 +113,15 @@ export class NanitPrebuffer {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+    }
+    this.pausedFor = null;
+    this.linkLost = false;
+    // The next start brings its own initialization segment
+    this.moovBox = null;
+    this.segments = [];
   }
 
   destroy(): void {
@@ -106,24 +130,76 @@ export class NanitPrebuffer {
     this.streamConsumers.clear();
   }
 
-  private async launchFfmpeg(): Promise<void> {
-    if (this.destroyed || !this.active) return;
+  private isCurrent(run: number): boolean {
+    return this.active && !this.destroyed && run === this.run;
+  }
+
+  private launch(): void {
+    const run = this.run;
+    this.launchFfmpeg(run).catch(err => {
+      this.log.error(`[${this.cameraName}] Prebuffer unexpected error:`, err);
+      if (this.isCurrent(run)) this.scheduleRestart();
+    });
+  }
+
+  private async launchFfmpeg(run: number): Promise<void> {
+    if (!this.isCurrent(run)) return;
 
     // Wait for the WebSocket to be connected before attempting stream negotiation.
     // This avoids the first-launch race where the WS is still connecting.
-    const wsReady = await this.waitForWsConnection();
-    if (!wsReady || this.destroyed || !this.active) return;
+    const wsReady = await this.waitForWsConnection(run);
+    if (!this.isCurrent(run)) return;
+    if (!wsReady) {
+      this.retryWithoutLink();
+      return;
+    }
+
+    // A camera in sleep mode (turned off in the Nanit app) answers every stream request
+    // with 403 "Number of Mobile App connections above limit": wait for it instead of asking.
+    // A camera that is unplugged or off the network answers nothing at all: wait for it too.
+    const offReason = await this.cameraOffReason(run);
+    if (!this.isCurrent(run)) return;
+    if (offReason === 'no-link') {
+      this.retryWithoutLink();
+      return;
+    }
+    if (this.linkLost) {
+      this.linkLost = false;
+      this.log.info(`[${this.cameraName}] The link to Nanit is back`);
+    }
+    if (offReason) {
+      if (this.pausedFor !== offReason) {
+        this.pausedFor = offReason;
+        this.log.info(offReason === 'sleep'
+          ? `[${this.cameraName}] Camera is off (sleep mode): HKSV prebuffer paused until it is turned on`
+          : `[${this.cameraName}] Camera is not answering (unplugged or off the network?): HKSV prebuffer paused, `
+            + `checked again every ${SLEEP_RECHECK_MS / 60_000} minutes`);
+      }
+      this.sleepTimer = setTimeout(() => {
+        this.sleepTimer = null;
+        this.launch();
+      }, SLEEP_RECHECK_MS);
+      return;
+    }
+    if (this.pausedFor) {
+      this.pausedFor = null;
+      this.restartAttempt = 0;
+      this.log.info(`[${this.cameraName}] Camera is on again: resuming HKSV prebuffer`);
+    }
 
     let streamUrl: string;
     try {
       const source = await this.resolveStreamUrl();
+      if (!this.isCurrent(run)) return;
       streamUrl = source.url;
       this.streamSource = source.type;
     } catch (err) {
+      if (!this.isCurrent(run)) return;
       this.log.warn(`[${this.cameraName}] Prebuffer: failed to get stream source, will retry:`, err);
       this.scheduleRestart();
       return;
     }
+    if (!this.isCurrent(run)) return;
 
     const res = this.config?.videoCodec.resolution;
     const width = res ? res[0] : 1280;
@@ -204,14 +280,14 @@ export class NanitPrebuffer {
         this.ffmpeg = null;
         this.streamSource = null;
       }
-      if (this.active && !this.destroyed) {
+      if (this.isCurrent(run)) {
         this.log.warn(`[${this.cameraName}] Prebuffer FFmpeg exited (code=${code}), restarting...`);
         this.scheduleRestart();
       }
     });
 
-    // FFmpeg spawned successfully — reset the backoff counter
-    this.restartAttempt = 0;
+    // The backoff counter resets on the first media fragment (pushSegment), not here:
+    // an FFmpeg that spawns and dies on a dead URL would otherwise retry every 10 s forever.
     this.parseFMp4Stream(proc);
   }
 
@@ -247,16 +323,47 @@ export class NanitPrebuffer {
   }
 
   /**
+   * Reads the camera's settings and says why no video can be asked for: 'sleep' when the camera answers
+   * that it is in sleep mode, 'unreachable' when it answers nothing at all, 'no-link' when the link
+   * to Nanit itself is gone; null when the camera is awake, or answers without saying.
+   */
+  private async cameraOffReason(run: number): Promise<'sleep' | 'unreachable' | 'no-link' | null> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await this.wsClient.getSettings();
+        return this.wsClient.currentState.sleepMode === true ? 'sleep' : null;
+      } catch (err) {
+        this.log.debug(`[${this.cameraName}] Prebuffer: could not read camera settings (attempt ${attempt}/2):`, err);
+        // A refusal is an answer: the camera is there, only its sleep mode is unknown
+        if (err instanceof RequestRefusedError) return null;
+      }
+      if (!this.isCurrent(run)) return null;
+    }
+    // Silence on this one request must not switch recording off for a camera that answers others
+    if (await this.wsClient.isAnswering()) return null;
+    return this.wsClient.isConnected ? 'unreachable' : 'no-link';
+  }
+
+  /** Nothing else starts the recorder again after a lost link, so it must keep trying by itself. */
+  private retryWithoutLink(): void {
+    if (!this.linkLost) {
+      this.linkLost = true;
+      this.log.warn(`[${this.cameraName}] No link to Nanit: HomeKit recording is off until it is back, trying again`);
+    }
+    this.scheduleRestart();
+  }
+
+  /**
    * Waits up to WS_WAIT_MAX_MS for the WebSocket client to be connected.
    * Returns true if connected, false if timed out.
    */
-  private waitForWsConnection(): Promise<boolean> {
+  private waitForWsConnection(run: number): Promise<boolean> {
     if (this.wsClient.isConnected) return Promise.resolve(true);
 
     return new Promise<boolean>((resolve) => {
       const deadline = Date.now() + WS_WAIT_MAX_MS;
       const poll = () => {
-        if (this.destroyed || !this.active) { resolve(false); return; }
+        if (!this.isCurrent(run)) { resolve(false); return; }
         if (this.wsClient.isConnected) { resolve(true); return; }
         if (Date.now() >= deadline) { resolve(false); return; }
         setTimeout(poll, WS_WAIT_POLL_MS);
@@ -270,6 +377,8 @@ export class NanitPrebuffer {
     let moovReceived = false;
 
     proc.stdout?.on('data', (chunk: Buffer) => {
+      // What a stopped FFmpeg still had in the pipe must not reach the next one's segments
+      if (this.ffmpeg !== proc) return;
       buf = Buffer.concat([buf, chunk]);
 
       while (buf.length >= 8) {
@@ -332,6 +441,7 @@ export class NanitPrebuffer {
   }
 
   private pushSegment(data: Buffer): void {
+    this.restartAttempt = 0;
     const segment: FMp4Segment = { data, timestamp: Date.now() };
 
     // Keep only the last HKSV_PREBUFFER_MS worth of segments
@@ -374,9 +484,7 @@ export class NanitPrebuffer {
       // Reset moov and segment buffer so consumers get a fresh initialization segment
       this.moovBox = null;
       this.segments = [];
-      this.launchFfmpeg().catch(err => {
-        this.log.error(`[${this.cameraName}] Prebuffer unexpected error on restart:`, err);
-      });
+      this.launch();
     }, delayMs);
   }
 }

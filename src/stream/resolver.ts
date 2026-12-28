@@ -1,7 +1,7 @@
 import type { Logging } from 'homebridge';
 import type { StreamMode } from '../settings.js';
 import type { NanitApiClient } from '../nanit/api.js';
-import type { NanitWebSocketClient } from '../nanit/websocket.js';
+import { NotConnectedError, RequestRefusedError, type NanitWebSocketClient } from '../nanit/websocket.js';
 import { LocalRtmpServer } from './local.js';
 import { getCloudStreamUrl } from './cloud.js';
 import type { StreamInfo } from '../nanit/types.js';
@@ -167,6 +167,8 @@ export class StreamResolver {
     try {
       await wsClient.startStreaming(url);
     } catch (err) {
+      // Refused or never asked: no video will come. A late answer is another matter, see getLocalStream.
+      if (err instanceof RequestRefusedError || err instanceof NotConnectedError) throw err;
       this.log.warn('Failed to signal camera to start cloud streaming:', err);
     }
 
@@ -215,6 +217,7 @@ export class StreamResolver {
           try {
             await wsClient.startStreaming(rtmpUrl);
           } catch (err) {
+            if (err instanceof NotConnectedError) throw err;
             // Some cameras start publishing even when the command response times out.
             // Continue and wait for the RTMP stream before deciding this attempt failed.
             this.log.warn(`Local startStreaming signal did not confirm on time (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS}):`, err);
