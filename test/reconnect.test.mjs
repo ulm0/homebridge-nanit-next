@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import { NanitWebSocketClient } from '../dist/nanit/websocket.js';
@@ -14,7 +16,7 @@ function client(t, { local, cloud = true }) {
     net.attempts.push(mode);
     if (!net[mode]) throw new Error(`${mode} unreachable`);
     ws.ws = {
-      readyState: 1, send() {}, close() {}, removeAllListeners() {},
+      readyState: 1, send() {}, close() {}, on() {}, removeAllListeners() {},
       terminate() { ws.onDisconnected(1006, ''); },
     };
     ws.onConnected();
@@ -85,4 +87,44 @@ test('cloud mode never tries the local address', async t => {
   ws.onDisconnected(1006, '');
   await advance(t, 5_000);
   assert.deepEqual(net.attempts, ['cloud', 'cloud']);
+});
+
+test('a newer connect replaces one that hangs, and keeps its connection', async t => {
+  // Accepts TCP and never answers the TLS handshake, so the real socket stays CONNECTING.
+  const sockets = [];
+  const stale = createServer(socket => sockets.push(socket.on('error', () => {})));
+  stale.listen(0, '127.0.0.1');
+  await once(stale, 'listening');
+  t.after(() => { sockets.forEach(socket => socket.destroy()); stale.close(); });
+
+  const { ws, net } = client(t, { local: true });
+  const fakeLocal = ws.connectLocal;
+  delete ws.connectLocal;
+  ws.api.getUcToken = async () => 'token';
+  ws.setCameraLocalIp(`127.0.0.1:${stale.address().port}/`);
+  const hanging = ws.connectAuto();
+  await once(stale, 'connection');
+
+  ws.connectLocal = fakeLocal;
+  await ws.connectAuto();
+  const current = ws.ws;
+  await advance(t, 15_000);
+  await hanging;
+  assert.equal(ws.ws, current);
+  assert.equal(ws.isConnected, true);
+  assert.deepEqual(net.attempts, ['local']);
+});
+
+test('a connect overtaken while it fetches its token opens no socket', async t => {
+  const { ws } = client(t, { local: true });
+  delete ws.connectLocal;
+  let release;
+  ws.api.getUcToken = () => new Promise(resolve => { release = resolve; });
+  const pending = ws.connectAuto();
+  await advance(t, 0);
+  ws.destroy();
+  release('token');
+  await advance(t, 0);
+  assert.equal(ws.ws, null);
+  await pending;
 });

@@ -35,6 +35,8 @@ export class NanitWebSocketClient {
   private destroyed = false;
   private connectionMode: 'cloud' | 'local' = 'cloud';
   private autoConnect = false;
+  // Identifies the newest connect, so one it overtook leaves its connection alone.
+  private connectId = 0;
   private unansweredPolls = 0;
 
   private state: CameraState = {
@@ -94,7 +96,9 @@ export class NanitWebSocketClient {
 
   async connect(mode: 'cloud' | 'local' = 'cloud'): Promise<void> {
     if (this.destroyed) return;
+    const id = ++this.connectId;
     await loadProto();
+    if (id !== this.connectId) return;
 
     if (mode === 'local' && Date.now() < this.preferCloudUntilMs) {
       this.log.warn('Temporarily preferring cloud WebSocket after repeated local disconnects');
@@ -111,11 +115,12 @@ export class NanitWebSocketClient {
 
     try {
       if (mode === 'local') {
-        await this.connectLocal();
+        await this.connectLocal(id);
       } else {
-        await this.connectCloud();
+        await this.connectCloud(id);
       }
     } catch (err) {
+      if (id !== this.connectId) return;
       this.log.error(`WebSocket ${mode} connection failed:`, err);
       this.scheduleReconnect();
       throw err;
@@ -131,12 +136,16 @@ export class NanitWebSocketClient {
     }
 
     if (this.localIp) {
+      const connecting = this.connect('local');
+      const id = this.connectId;
       try {
-        await this.connect('local');
+        await connecting;
+        if (id !== this.connectId) return;
         await this.sendRequest('GET_STATUS', { getStatus: { all: true } }, 5_000);
         this.log.info('Validated local WebSocket with status round-trip');
         return;
       } catch (err) {
+        if (id !== this.connectId) return;
         this.log.info('Local connection validation failed, falling back to cloud');
         this.disconnect();
         // Local and cloud count as one attempt in the reconnect backoff.
@@ -154,14 +163,15 @@ export class NanitWebSocketClient {
     }
   }
 
-  private async connectCloud(): Promise<void> {
+  private async connectCloud(id: number): Promise<void> {
     const token = await this.auth.ensureValidToken();
+    if (id !== this.connectId) throw new Error('Superseded by a newer connection');
     const url = `${NANIT_WS_CLOUD_BASE}/${this.cameraUid}/user_connect`;
 
     this.log.info(`Connecting to Nanit cloud WebSocket for camera ${this.cameraUid}...`);
 
     return new Promise<void>((resolve, reject) => {
-      this.ws = new WebSocket(url, {
+      const ws = this.ws = new WebSocket(url, {
         headers: { 'Authorization': `Bearer ${token}` },
       });
 
@@ -169,7 +179,7 @@ export class NanitWebSocketClient {
 
       const timeout = setTimeout(() => {
         reject(new Error('Cloud WebSocket connection timeout'));
-        this.ws?.close();
+        ws.close();
       }, 15_000);
 
       this.ws.on('open', () => {
@@ -195,7 +205,7 @@ export class NanitWebSocketClient {
     });
   }
 
-  private async connectLocal(): Promise<void> {
+  private async connectLocal(id: number): Promise<void> {
     if (!this.localIp) throw new Error('No local IP configured');
 
     let ucToken: string;
@@ -204,6 +214,7 @@ export class NanitWebSocketClient {
     } catch (err) {
       throw new Error(`Failed to get UC token: ${err}`);
     }
+    if (id !== this.connectId) throw new Error('Superseded by a newer connection');
 
     const url = `wss://${this.localIp}:${NANIT_LOCAL_WS_PORT}`;
     this.log.info(`Connecting to Nanit local WebSocket at ${url}...`);
@@ -218,10 +229,10 @@ export class NanitWebSocketClient {
         if (settled) return;
         settled = true;
         reject(new Error(`Local WebSocket connection timeout after ${LOCAL_CONNECT_TIMEOUT_MS}ms`));
-        this.ws?.close();
+        ws.close();
       }, LOCAL_CONNECT_TIMEOUT_MS);
 
-      this.ws = new WebSocket(url, {
+      const ws = this.ws = new WebSocket(url, {
         headers: { 'Authorization': `token ${ucToken}` },
         rejectUnauthorized: false,
       });
@@ -857,6 +868,8 @@ export class NanitWebSocketClient {
     }
     if (this.ws) {
       this.ws.removeAllListeners();
+      // Closing a socket that is still connecting emits an error, fatal without a listener.
+      this.ws.on('error', () => {});
       if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
         this.ws.close();
       }
@@ -867,6 +880,7 @@ export class NanitWebSocketClient {
 
   destroy(): void {
     this.destroyed = true;
+    this.connectId++;
     this.disconnect();
     this.stateListeners.clear();
     this.motionListeners.clear();
