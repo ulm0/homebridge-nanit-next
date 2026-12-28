@@ -47,6 +47,11 @@ export class StreamResolver {
     this.rtmpServer.addAllowedIp(ip);
   }
 
+  /** A camera with a configured localIp: only that IP may publish its stream. */
+  pinCameraIp(babyUid: string, ip: string): void {
+    this.rtmpServer.pinPublisher(babyUid, ip);
+  }
+
   /** True when a local stream negotiation (stop/start/wait) for `babyUid` is in progress. */
   isNegotiating(babyUid: string): boolean {
     return this.negotiationLocks.has(babyUid);
@@ -199,33 +204,39 @@ export class StreamResolver {
       }
 
       let ready = false;
-      for (let attempt = 1; attempt <= StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS; attempt++) {
-        if (shouldAbort?.()) {
-          throw new Error('Local stream negotiation cancelled');
-        }
-        this.log.debug(`Requesting camera to publish locally (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS})...`);
-        try {
-          await wsClient.startStreaming(rtmpUrl);
-        } catch (err) {
-          // Some cameras start publishing even when the command response times out.
-          // Continue and wait for the RTMP stream before deciding this attempt failed.
-          this.log.warn(`Local startStreaming signal did not confirm on time (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS}):`, err);
-        }
-
-        ready = await this.rtmpServer.waitForStream(streamKey, StreamResolver.LOCAL_STREAM_WAIT_MS);
-        if (ready) {
-          break;
-        }
-
-        this.log.warn(`Camera did not start publishing within timeout (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS})`);
-
-        if (attempt < StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS) {
+      try {
+        for (let attempt = 1; attempt <= StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS; attempt++) {
+          if (shouldAbort?.()) {
+            throw new Error('Local stream negotiation cancelled');
+          }
+          this.log.debug(`Requesting camera to publish locally (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS})...`);
+          // Only a camera that can receive the request opens the door to an unknown IP.
+          if (wsClient.isConnected) this.rtmpServer.expectPublisher(streamKey, true);
           try {
-            await wsClient.stopStreaming();
-          } catch {
-            // Best effort before retry
+            await wsClient.startStreaming(rtmpUrl);
+          } catch (err) {
+            // Some cameras start publishing even when the command response times out.
+            // Continue and wait for the RTMP stream before deciding this attempt failed.
+            this.log.warn(`Local startStreaming signal did not confirm on time (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS}):`, err);
+          }
+
+          ready = await this.rtmpServer.waitForStream(streamKey, StreamResolver.LOCAL_STREAM_WAIT_MS);
+          if (ready) {
+            break;
+          }
+
+          this.log.warn(`Camera did not start publishing within timeout (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS})`);
+
+          if (attempt < StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS) {
+            try {
+              await wsClient.stopStreaming();
+            } catch {
+              // Best effort before retry
+            }
           }
         }
+      } finally {
+        this.rtmpServer.expectPublisher(streamKey, false);
       }
 
       if (!ready) {

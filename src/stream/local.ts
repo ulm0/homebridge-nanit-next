@@ -11,6 +11,9 @@ export class LocalRtmpServer {
   private publisherIps = new Map<string, string>();
   private readonly allowedIps = new Set<string>(['127.0.0.1', '::1']);
   private readonly streamEndedListeners = new Set<(streamKey: string) => void>();
+  private readonly expectedPaths = new Set<string>();
+  /** Stream path → the only non-loopback IP that may publish it (the camera's configured localIp). */
+  private readonly pinnedIps = new Map<string, string>();
 
   constructor(
     private readonly log: Logging,
@@ -20,6 +23,20 @@ export class LocalRtmpServer {
   /** Register an IP address that is allowed to publish RTMP streams. */
   addAllowedIp(ip: string): void {
     this.allowedIps.add(ip);
+  }
+
+  /** Only this IP may publish the stream, whatever else is on the allowlist. */
+  pinPublisher(streamKey: string, ip: string): void {
+    this.pinnedIps.set(`/live/${streamKey}`, ip);
+  }
+
+  /**
+   * While expected, a publisher of this stream is accepted from an unknown IP (the camera's DHCP lease may have changed).
+   * That IP is unverified: it must never be reported as the camera's, because the plugin sends the camera token there.
+   */
+  expectPublisher(streamKey: string, expected: boolean): void {
+    if (expected) this.expectedPaths.add(`/live/${streamKey}`);
+    else this.expectedPaths.delete(`/live/${streamKey}`);
   }
 
   get port(): number {
@@ -62,13 +79,26 @@ export class LocalRtmpServer {
       const remoteAddress = socket?.remoteAddress as string | undefined;
       const ip = remoteAddress?.replace(/^::ffff:/, '') ?? '';
 
-      if (ip && !this.allowedIps.has(ip)) {
+      const pinned = this.pinnedIps.get(streamPath);
+      const allowed = pinned
+        ? ip === pinned || ip === '127.0.0.1' || ip === '::1'
+        : this.allowedIps.has(ip);
+      let verified = true;
+
+      // A pinned stream also rejects a publisher whose address is unknown.
+      if ((ip || pinned) && !allowed) {
         // Backward-compatible fallback: if no camera IPs were configured yet,
         // trust and learn the first publisher IP. This avoids breaking existing
         // setups that rely on auto-discovery.
-        if (this.allowedIps.size <= 2) {
+        if (!pinned && this.allowedIps.size <= 2) {
           this.allowedIps.add(ip);
           this.log.warn(`RTMP publisher IP auto-allowed: ${ip}. Set camera localIp in config for stricter security.`);
+        } else if (!pinned && this.expectedPaths.has(streamPath)) {
+          verified = false;
+          this.log.warn(
+            `RTMP publisher accepted from unknown IP ${ip} (stream: ${streamPath}). The address is not saved; `
+            + 'if it is your camera, reserve it in DHCP and set its babyUid and localIp.',
+          );
         } else {
           this.log.warn(`RTMP publish rejected from unauthorized IP: ${ip} (stream: ${streamPath})`);
           const destroy = (socket as Record<string, unknown> | undefined)?.destroy;
@@ -86,7 +116,7 @@ export class LocalRtmpServer {
       this.log.debug(`RTMP stream publishing: ${streamPath}`);
       this.activeStreams.add(streamPath);
 
-      if (ip) {
+      if (ip && verified) {
         this.publisherIps.set(streamPath, ip);
       }
 
@@ -129,8 +159,8 @@ export class LocalRtmpServer {
   }
 
   /**
-   * Returns the IP address of the RTMP publisher for the given stream key,
-   * or null if the stream is not active or the IP could not be determined.
+   * Returns the IP address of the RTMP publisher for the given stream key, or null
+   * if the stream is not active, or the IP is unknown or unverified.
    */
   getPublisherIp(streamKey: string): string | null {
     return this.publisherIps.get(`/live/${streamKey}`) ?? null;

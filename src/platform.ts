@@ -137,6 +137,13 @@ export class NanitPlatform implements DynamicPlatformPlugin {
 
     this.log.info(`Nanit: found ${babies.length} camera(s)`);
 
+    // Before the RTMP server listens, so nothing can publish ahead of the configured addresses.
+    for (const { babyUid, localIp } of this.pluginConfig.cameras ?? []) {
+      if (!localIp) continue;
+      this.streamResolver.addAllowedCameraIp(localIp);
+      if (babyUid) this.streamResolver.pinCameraIp(babyUid, localIp);
+    }
+
     await this.streamResolver.initialize();
 
     const unmatchedConfigs = new Set(
@@ -199,6 +206,9 @@ export class NanitPlatform implements DynamicPlatformPlugin {
       if (localIp) {
         this.streamResolver.addAllowedCameraIp(localIp);
       }
+      if (cameraConfig?.localIp) {
+        this.streamResolver.pinCameraIp(baby.uid, cameraConfig.localIp);
+      }
 
       const uuid = this.api.hap.uuid.generate(baby.camera_uid);
       this.discoveredUUIDs.push(uuid);
@@ -244,6 +254,14 @@ export class NanitPlatform implements DynamicPlatformPlugin {
 
         this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
       }
+    }
+
+    for (const { babyUid, localIp } of unmatchedConfigs) {
+      if (babyUid || !localIp) continue;
+      this.log.warn(
+        `Camera config with localIp ${localIp} matches no camera. `
+        + `Set its babyUid to one of: ${babies.map(b => b.uid).join(', ')}`,
+      );
     }
 
     for (const [uuid, accessory] of this.accessories) {
