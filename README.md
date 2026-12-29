@@ -28,7 +28,7 @@ A legacy RTSP-ANNOUNCE talk-back path exists for Gen 1 cameras and can be opted 
 ## Requirements
 
 - [Homebridge](https://homebridge.io) v1.11+ or v2.0+
-- Node.js 20+ or 22+
+- Node.js 24 or 26
 - [FFmpeg](https://ffmpeg.org/) installed on the system
 - A Nanit account with at least one camera
 
