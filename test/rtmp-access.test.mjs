@@ -67,6 +67,7 @@ async function setup(t) {
     const saw = (marker) => Buffer.concat(received).includes(marker);
     return {
       saw,
+      received: () => Buffer.concat(received),
       close() { socket.destroy(); return sleep(100); },
       async send(marker) { socket.write(frame(marker)); await sleep(100); },
       /** Waits for the server to deliver the marker, for up to 2 s. */
@@ -184,4 +185,29 @@ test('a connection that published two streams frees both when it closes', async 
   const viewer = await connect('play');
   await camera.send('FRAME-ONE');
   assert.ok(await viewer.receives('FRAME-ONE'));
+});
+
+test('received video is acknowledged before the announced window is full', async (t) => {
+  const connect = await setup(t);
+  const camera = await connect('publish');
+  const acknowledgements = () => {
+    const data = camera.received();
+    const header = Buffer.from('020000000000040300000000', 'hex');
+    const values = [];
+    for (let i = data.indexOf(header); i >= 0; i = data.indexOf(header, i + 1)) values.push(data.readUInt32BE(i + 12));
+    return values;
+  };
+  const megabyte = 'x'.repeat(1_000_000);
+  for (let i = 0; i < 2; i++) await camera.send(megabyte);
+  assert.deepEqual(acknowledgements(), []);
+  for (let i = 0; i < 4; i++) await camera.send(megabyte);
+  const values = acknowledgements();
+  assert.equal(values.length, 2);
+  assert.ok(values[0] >= 2_500_000 && values[1] < 6_100_000, String(values));
+
+  // The count has 32 bits: it starts again after 4 GB
+  const session = [...connect.server.activeStreams.values()][0];
+  Object.defineProperty(session.socket, 'bytesRead', { value: 2 ** 32 + 7 });
+  await camera.send('more');
+  assert.equal(acknowledgements().at(-1), 7);
 });
