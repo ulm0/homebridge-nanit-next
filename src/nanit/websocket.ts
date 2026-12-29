@@ -51,6 +51,8 @@ export class NanitWebSocketClient {
   private autoConnect = false;
   // Identifies the newest connect, so one it overtook leaves its connection alone.
   private connectId = 0;
+  /** Track of a playback request on its way, so that a start without a track does not replace it. */
+  private pendingTrack: string | undefined;
   private unansweredPolls = 0;
 
   private state: CameraState = {
@@ -85,6 +87,17 @@ export class NanitWebSocketClient {
 
   setCameraLocalIp(ip: string): void {
     this.localIp = ip;
+  }
+
+  /**
+   * Seeds the sound machine track to use until the camera reports one. The
+   * camera only names its track in playback messages, so after a restart
+   * the plugin would otherwise not know which track to resume.
+   */
+  seedSoundTrack(filename: string): void {
+    if (this.state.soundTrack === undefined) {
+      this.state.soundTrack = filename;
+    }
   }
 
   onStateChange(listener: CameraStateListener): () => void {
@@ -672,32 +685,40 @@ export class NanitWebSocketClient {
   }
 
   private async requestInitialState(): Promise<void> {
+    // A drop during the requests below can switch connectionMode to the cloud
+    const mode = this.connectionMode;
     await this.requestSensorState();
-    // Keep other initial queries and push configuration cloud-only. Local
-    // sensors are refreshed by polling without changing camera settings.
-    if (this.connectionMode === 'local') return;
 
-    try {
-      this.sendRaw({
-        type: 'REQUEST',
-        request: {
-          id: ++this.requestId,
-          type: 'GET_CONTROL',
-          getControl: { all: true },
-        },
-      });
-    } catch (err) {
-      this.log.debug('Failed to request initial control state:', err);
+    // On a local WebSocket the camera sends its settings on connect, so the
+    // GETs below are not needed there. (Some firmware was seen to drop the
+    // local channel about a second after connect; on a Nanit Pro with
+    // firmware 6.58.x it stays up for hours and accepts requests.)
+    if (mode !== 'local') {
+      try {
+        this.sendRaw({
+          type: 'REQUEST',
+          request: {
+            id: ++this.requestId,
+            type: 'GET_CONTROL',
+            getControl: { all: true },
+          },
+        });
+      } catch (err) {
+        this.log.debug('Failed to request initial control state:', err);
+      }
+
+      try {
+        await this.sendRequest('GET_STATUS', {
+          getStatus: { all: true },
+        });
+      } catch (err) {
+        this.log.debug('Failed to get initial status:', err);
+      }
     }
 
-    try {
-      await this.sendRequest('GET_STATUS', {
-        getStatus: { all: true },
-      });
-    } catch (err) {
-      this.log.debug('Failed to get initial status:', err);
-    }
-
+    // The camera pushes sensor data, and with it motion, only when asked.
+    // That holds on the local channel too: without this request no motion
+    // ever reaches HomeKit on a local-only setup.
     try {
       await this.getSettings();
     } catch (err) {
@@ -706,8 +727,11 @@ export class NanitWebSocketClient {
 
     try {
       await this.enableSensorPush();
+      this.log.debug(`Sensor push enabled on ${mode} WebSocket`);
     } catch (err) {
-      this.log.debug('Failed to enable sensor push:', err);
+      // Firmware that drops the local channel right away would warn on every reconnect
+      const level = mode === 'local' ? 'debug' : 'warn';
+      this.log[level](`Failed to enable sensor push on ${mode} WebSocket:`, err);
     }
   }
 
@@ -862,16 +886,21 @@ export class NanitWebSocketClient {
     // Reverse engineered from a frame the iOS app emits when starting the
     // sound machine. Filename is the last-observed track on the camera, or
     // a known default (camera ships with several .wav files).
-    const filename = track ?? this.state.soundTrack ?? 'Birds.wav';
-    await this.sendRequest('PUT_PLAYBACK', {
-      playback: {
-        status: 'STARTED',
-        // Sentinel observed in capture: max uint64. Likely "session forever"
-        // marker. protobufjs encodes Long; pass as a string to be explicit.
-        sessionId: '18446744073709551615',
-        track: { mode: 0, filename },
-      },
-    });
+    const filename = track ?? this.pendingTrack ?? this.state.soundTrack ?? 'Birds.wav';
+    this.pendingTrack = filename;
+    try {
+      await this.sendRequest('PUT_PLAYBACK', {
+        playback: {
+          status: 'STARTED',
+          // Sentinel observed in capture: max uint64. Likely "session forever"
+          // marker. protobufjs encodes Long; pass as a string to be explicit.
+          sessionId: '18446744073709551615',
+          track: { mode: 0, filename },
+        },
+      });
+    } finally {
+      if (this.pendingTrack === filename) this.pendingTrack = undefined;
+    }
     this.emitStateChange({ soundPlaying: true, soundTrack: filename });
   }
 
