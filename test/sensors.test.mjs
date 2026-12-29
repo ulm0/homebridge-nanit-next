@@ -75,6 +75,16 @@ test('local connection requests sensors and their push, and no other state', asy
   assert.equal(requests[1].data.control.sensorDataTransfer.motion, true);
 });
 
+test('a local connection lost while asking is not reported as a cloud failure', async () => {
+  const ws = client();
+  ws.connectionMode = 'local';
+  const warnings = [];
+  ws.log = { ...log, warn: (...args) => warnings.push(args) };
+  ws.sendRequest = async () => { ws.connectionMode = 'cloud'; throw new Error('WebSocket disconnected'); };
+  await ws.requestInitialState();
+  assert.deepEqual(warnings, []);
+});
+
 test('local polling refreshes sensors every minute and is cleaned up on disconnect', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const ws = client();

@@ -92,7 +92,8 @@ export class SoundMachineService {
     this.log.debug(`Setting sound machine: ${on}`);
     try {
       if (on) {
-        await this.waitForCameraOn();
+        // An awake camera is asked right away, so that writes of one scene keep their order
+        if (this.wsClient.currentState.sleepMode === true) await this.waitForCameraOn();
         // A newer On/Off write arrived while this one waited: that write is
         // the current wish, so this one does nothing more.
         if (request !== this.lastSetRequest) return;
@@ -104,6 +105,8 @@ export class SoundMachineService {
       this.isPlaying = on;
     } catch (err) {
       this.log.error('Failed to set sound machine:', err);
+      // An overtaken "on" write reported success, so HomeKit may show On by now
+      this.service.updateCharacteristic(this.accessory.platform.Characteristic.On, this.isPlaying);
       throw err;
     }
   }
@@ -123,9 +126,6 @@ export class SoundMachineService {
    * sent anyway and the camera's rejection reaches HomeKit as before.
    */
   private waitForCameraOn(): Promise<void> {
-    if (this.wsClient.currentState.sleepMode !== true) {
-      return Promise.resolve();
-    }
     this.log.debug('Sound machine: camera is off, waiting for it to switch on');
     return new Promise((resolve) => {
       const done = () => {

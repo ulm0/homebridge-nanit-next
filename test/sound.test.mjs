@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { NanitWebSocketClient } from '../dist/nanit/websocket.js';
 import { SoundMachineService } from '../dist/services/sound.js';
+import { SoundTrackServices } from '../dist/services/soundtracks.js';
 
 // The real HAP-NodeJS, because which write "wins" is decided there.
 const { Accessory, Characteristic, Service, uuid } = createRequire(createRequire(import.meta.url).resolve('homebridge'))('@homebridge/hap-nodejs');
@@ -22,7 +23,9 @@ function setUp({ context = {}, asleep = false } = {}) {
   let saves = 0;
   const platform = { Service, Characteristic, api: { updatePlatformAccessories() { saves++; } } };
   const on = new SoundMachineService({ accessory, platform }, log, ws).getService().getCharacteristic(Characteristic.On);
-  return { ws, sent, on, context, saves: () => saves };
+  new SoundTrackServices({ accessory, platform }, log, ws);
+  const waves = hap.getService('Sound: Waves').getCharacteristic(Characteristic.On);
+  return { ws, sent, on, waves, context, saves: () => saves };
 }
 
 test('a scene that wakes the camera and starts the sound machine works on its first run', async () => {
@@ -60,4 +63,32 @@ test('the last track is saved once and plays again after a restart', async () =>
   const second = setUp({ context: first.context });
   await second.on.handleSetRequest(true);
   assert.deepEqual(second.sent, ['White Noise.wav']);
+});
+
+test('a scene with the sound machine and a track plays that track', async () => {
+  const awake = setUp();
+  await Promise.all([awake.on.handleSetRequest(true), awake.waves.handleSetRequest(true)]);
+  assert.equal(awake.sent.at(-1), 'Waves.wav');
+
+  const asleep = setUp({ asleep: true });
+  const answer = asleep.ws.sendRequest;
+  asleep.ws.sendRequest = async (type, data) => {
+    // The camera handles requests in order, so it is awake for all that follow this one
+    if (data.settings) asleep.ws.state.sleepMode = false;
+    const sent = answer(type, data);
+    await new Promise(resolve => setImmediate(resolve));
+    return sent;
+  };
+  const on = asleep.on.handleSetRequest(true);
+  await Promise.all([asleep.ws.setSleepMode(false), on, asleep.waves.handleSetRequest(true)]);
+  assert.equal(asleep.sent.at(-1), 'Waves.wav');
+});
+
+test('On twice while the camera stays off: HomeKit ends at Off', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { on } = setUp({ asleep: true });
+  const writes = Promise.allSettled([on.handleSetRequest(true), on.handleSetRequest(true)]);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual((await writes).map(w => w.status), ['fulfilled', 'rejected']);
+  assert.equal(on.value, false);
 });
