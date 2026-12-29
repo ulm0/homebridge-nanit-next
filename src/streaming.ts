@@ -350,8 +350,13 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     );
 
     if (this.enableAudio) {
-      const aacEncoder = detectAacEncoder(this.videoProcessor, this.log);
-      ffmpegArgs.push(
+      let aacEncoder;
+      try {
+        aacEncoder = detectAacEncoder(this.videoProcessor, this.log);
+      } catch (err) {
+        this.log.error(`[${this.cameraName}] Live view starts without audio:`, err);
+      }
+      if (aacEncoder) ffmpegArgs.push(
         '-map', '0:a:0?',
         '-codec:a', aacEncoder.codec,
         ...aacEncoder.profileArgs,
