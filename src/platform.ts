@@ -7,6 +7,7 @@ import type {
   PlatformConfig,
   Service,
 } from 'homebridge';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -36,6 +37,9 @@ export class NanitPlatform implements DynamicPlatformPlugin {
   private readonly pluginConfig: NanitPlatformConfig;
   private readonly discoveredCameraIpsPath: string;
   private discoveredCameraIps: Record<string, string> = {};
+  private readonly certificatesPath: string;
+  private certificates: Record<string, string> = {};
+  private certificatesUnreadable = false;
 
   constructor(
     public readonly log: Logging,
@@ -49,6 +53,7 @@ export class NanitPlatform implements DynamicPlatformPlugin {
     this.auth = new AuthManager(log, api.user.storagePath());
     this.nanitApi = new NanitApiClient(log, this.auth);
     this.discoveredCameraIpsPath = join(api.user.storagePath(), 'nanit-cameras.json');
+    this.certificatesPath = join(api.user.storagePath(), 'nanit-certificates.json');
 
     const streamMode: StreamMode = this.pluginConfig.streamMode ?? 'auto';
     this.streamResolver = new StreamResolver(
@@ -90,6 +95,7 @@ export class NanitPlatform implements DynamicPlatformPlugin {
 
   private async discoverDevices(): Promise<void> {
     await this.loadDiscoveredCameraIps();
+    this.loadCertificates();
 
     this.log.info('Nanit: starting device discovery...');
 
@@ -220,6 +226,11 @@ export class NanitPlatform implements DynamicPlatformPlugin {
         baby.camera_uid,
         localIp,
         this.pluginConfig.debug?.probe ?? false,
+        {
+          // Matches no certificate, so that a damaged file does not make every device trusted again
+          fingerprint: this.certificatesUnreadable ? 'unreadable' : this.certificates[baby.camera_uid],
+          save: (fingerprint) => this.saveCertificate(baby.camera_uid, fingerprint),
+        },
       );
       this.wsClients.set(baby.camera_uid, wsClient);
       this.wsClientsByBabyUid.set(baby.uid, wsClient);
@@ -280,6 +291,33 @@ export class NanitPlatform implements DynamicPlatformPlugin {
       }
     } catch {
       this.discoveredCameraIps = {};
+    }
+  }
+
+  private loadCertificates(): void {
+    try {
+      const parsed = JSON.parse(readFileSync(this.certificatesPath, 'utf-8'));
+      if (!parsed || typeof parsed !== 'object') throw new Error('Not a JSON object');
+      this.certificates = parsed;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.certificatesUnreadable = true;
+      this.log.warn(
+        'Could not read nanit-certificates.json, so cameras are controlled through the cloud. Correct the file '
+        + '(no comma after the last line), or delete it to remember all cameras anew, and restart Homebridge:',
+        err,
+      );
+    }
+  }
+
+  private saveCertificate(cameraUid: string, fingerprint: string): void {
+    this.certificates[cameraUid] = fingerprint;
+    try {
+      // Synchronous, so that two cameras connecting at once cannot mix their writes
+      mkdirSync(this.api.user.storagePath(), { recursive: true });
+      writeFileSync(this.certificatesPath, JSON.stringify(this.certificates, null, 2), { mode: 0o600 });
+    } catch (err) {
+      this.log.warn('Could not save the camera certificate, it is remembered only until the next restart:', err);
     }
   }
 

@@ -1,3 +1,5 @@
+import { connect as tlsConnect, type TLSSocket } from 'node:tls';
+import type { Duplex } from 'node:stream';
 import WebSocket from 'ws';
 import type { Logging } from 'homebridge';
 import {
@@ -12,6 +14,14 @@ import type { NanitApiClient } from './api.js';
 import { encodeMessage, decodeMessage, loadProto } from './protobuf/index.js';
 import type { CameraState, CameraStateListener, SensorState } from './types.js';
 
+/** The certificate a camera showed on its first local connection. */
+export interface CertificatePin {
+  /** SHA-256 fingerprint; undefined until the first local connection. */
+  fingerprint?: string;
+  /** Called once, with the fingerprint of the first connection that worked. */
+  save(fingerprint: string): void;
+}
+
 interface PendingRequest {
   resolve: (response: Record<string, unknown>) => void;
   reject: (error: Error) => void;
@@ -20,6 +30,8 @@ interface PendingRequest {
 
 export class NanitWebSocketClient {
   private ws: WebSocket | null = null;
+  /** Local connection whose certificate is not checked yet, so ws does not know it. */
+  private uncheckedSocket: TLSSocket | null = null;
   private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   private sensorPollTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -57,6 +69,7 @@ export class NanitWebSocketClient {
     private readonly cameraUid: string,
     private localIp?: string,
     private readonly debugProbe = false,
+    private readonly certificatePin: CertificatePin = { save() {} },
   ) {}
 
   get isConnected(): boolean {
@@ -231,16 +244,19 @@ export class NanitWebSocketClient {
 
     const url = `wss://${this.localIp}:${NANIT_LOCAL_WS_PORT}`;
     this.log.info(`Connecting to Nanit local WebSocket at ${url}...`);
-    this.log.warn(
-      'Local WebSocket uses rejectUnauthorized=false (camera uses a self-signed certificate). '
-      + 'This disables TLS verification and is susceptible to MITM attacks on the local network.',
-    );
 
     return new Promise<void>((resolve, reject) => {
+      let fingerprint: string;
       // Before the timer: an invalid address throws here, and must not leave the timer running.
       const ws = this.ws = new WebSocket(url, {
         headers: { 'Authorization': `token ${ucToken}` },
-        rejectUnauthorized: false,
+        // The token goes out only over the socket this hands to ws, so after the certificate check.
+        createConnection: ((options: { host: string; port: number }, done: (err: Error | null, socket?: Duplex) => void) => {
+          this.openCameraSocket(options.host, options.port, (err, socket, seen) => {
+            fingerprint = seen;
+            done(err, socket);
+          });
+        }) as unknown as WebSocket.ClientOptions['createConnection'],
       });
 
       let settled = false;
@@ -258,6 +274,11 @@ export class NanitWebSocketClient {
         settled = true;
         clearTimeout(timeout);
         this.applyTcpKeepalive();
+        if (!this.certificatePin.fingerprint) {
+          this.log.info('Remembering the camera certificate: local connections with another one are refused from now on');
+          this.certificatePin.fingerprint = fingerprint;
+          this.certificatePin.save(fingerprint);
+        }
         this.onConnected();
         resolve();
       });
@@ -283,6 +304,39 @@ export class NanitWebSocketClient {
         const buffer = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data);
         this.onMessage(buffer);
       });
+    });
+  }
+
+  /** Opens TLS to the camera and hands the socket over only if its certificate is the remembered one. */
+  private openCameraSocket(
+    host: string,
+    port: number,
+    done: (err: Error | null, socket: Duplex | undefined, fingerprint: string) => void,
+  ): void {
+    // Cameras have self-signed certificates, so there is no authority to check
+    // against. The fingerprint is checked below, before anything is sent.
+    const socket = this.uncheckedSocket = tlsConnect({ host, port, rejectUnauthorized: false });
+    const fail = (err: Error) => done(err, undefined, '');
+    socket.once('error', fail);
+    socket.setTimeout(LOCAL_CONNECT_TIMEOUT_MS, () => socket.destroy(new Error('TLS handshake timeout')));
+    socket.once('secureConnect', () => {
+      socket.setTimeout(0);
+      this.uncheckedSocket = null;
+      socket.removeListener('error', fail);
+      const fingerprint = socket.getPeerX509Certificate()?.fingerprint256;
+      const pinned = this.certificatePin.fingerprint;
+      if (fingerprint && (!pinned || pinned === fingerprint)) {
+        done(null, socket, fingerprint);
+        return;
+      }
+      socket.destroy();
+      this.log.warn(
+        `The device at ${host} does not have the certificate remembered for camera ${this.cameraUid}, `
+        + 'so it was not sent the camera token. It may be another device or an attacker. If you reset the camera, '
+        + 'remove its line from nanit-certificates.json in the Homebridge storage folder (no comma after the last line) '
+        + 'and restart Homebridge.',
+      );
+      fail(new Error('The camera certificate has changed'));
     });
   }
 
@@ -896,6 +950,8 @@ export class NanitWebSocketClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.uncheckedSocket?.destroy();
+    this.uncheckedSocket = null;
     if (this.ws) {
       this.ws.removeAllListeners();
       // Closing a socket that is still connecting emits an error, fatal without a listener.
