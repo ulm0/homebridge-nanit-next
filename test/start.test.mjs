@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { NanitPlatform } from '../dist/platform.js';
-import { advance, makeLog, settle } from './helpers.mjs';
+import { advance, makeLog, settle, until as happens } from './helpers.mjs';
 
 function setUp(t, { signIn, list }) {
   const storage = mkdtempSync(join(tmpdir(), 'nanit-test-'));
@@ -61,8 +61,8 @@ test('a shutdown ends the tries', async (t) => {
   assert.equal(calls.signIn, 1);
 });
 
+/** The start reads real files first: how long that takes depends on the machine, not on the mocked clock. */
 async function until(condition) {
-  for (let i = 0; i < 1_000 && !condition(); i++) await new Promise(resolve => setImmediate(resolve));
+  await happens(condition, 'the first sign-in');
   await settle();
-  assert.ok(condition());
 }

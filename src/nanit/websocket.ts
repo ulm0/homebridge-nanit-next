@@ -12,6 +12,9 @@ import type { NanitApiClient } from './api.js';
 import { encodeMessage, decodeMessage, loadProto } from './protobuf/index.js';
 import type { CameraState, CameraStateListener, SensorState } from './types.js';
 
+// How long live view and snapshots wait for a camera last known to sleep to say so again
+const CONFIRM_SLEEP_TIMEOUT_MS = 5_000;
+
 /** The camera answered, and the answer was no. Not the same as an answer that comes too late. */
 export class RequestRefusedError extends Error {
   constructor(readonly statusCode: number, statusMessage: unknown) {
@@ -422,7 +425,7 @@ export class NanitWebSocketClient {
 
   private async runProbeSweep(): Promise<void> {
     const probes: Array<{ type: string; data: Record<string, unknown> }> = [
-      { type: 'GET_SETTINGS', data: {} },
+      { type: 'GET_SETTINGS', data: { getSettings: { all: true } } },
       { type: 'GET_SOUNDTRACKS', data: {} },
       { type: 'GET_CONTROL', data: { getControl: { all: true } } },
       { type: 'GET_STATUS', data: { getStatus: { all: true } } },
@@ -714,17 +717,17 @@ export class NanitWebSocketClient {
       } catch (err) {
         this.log.debug('Failed to get initial status:', err);
       }
+
+      try {
+        await this.getSettings();
+      } catch (err) {
+        this.log.debug('Failed to get initial settings:', err);
+      }
     }
 
     // The camera pushes sensor data, and with it motion, only when asked.
     // That holds on the local channel too: without this request no motion
     // ever reaches HomeKit on a local-only setup.
-    try {
-      await this.getSettings();
-    } catch (err) {
-      this.log.debug('Failed to get initial settings:', err);
-    }
-
     try {
       await this.enableSensorPush();
       this.log.debug(`Sensor push enabled on ${mode} WebSocket`);
@@ -738,15 +741,19 @@ export class NanitWebSocketClient {
   /**
    * Reads the camera's settings. The response goes through processSettings like a
    * pushed PUT_SETTINGS, so currentState (sleepMode among others) is up to date after it.
-   * Without an answer the remembered sleep mode is forgotten: it may no longer be true.
+   * Without an answer, or with an answer that leaves sleep mode out, the remembered sleep mode is
+   * forgotten: it may no longer be true.
    */
-  async getSettings(): Promise<void> {
+  async getSettings(timeoutMs?: number): Promise<void> {
+    let response: Record<string, unknown>;
     try {
-      await this.sendRequest('GET_SETTINGS', { getSettings: { all: true } });
+      response = await this.sendRequest('GET_SETTINGS', { getSettings: { all: true } }, timeoutMs);
     } catch (err) {
       this.state.sleepMode = undefined;
       throw err;
     }
+    const settings = response.settings as Record<string, unknown> | undefined;
+    if (typeof settings?.sleepMode !== 'boolean') this.state.sleepMode = undefined;
   }
 
   /**
@@ -756,7 +763,8 @@ export class NanitWebSocketClient {
   async confirmSleepMode(): Promise<boolean> {
     if (this.state.sleepMode !== true) return false;
     try {
-      await this.getSettings();
+      // Live view and snapshots wait for this: a silent camera must not hold them for long
+      await this.getSettings(CONFIRM_SLEEP_TIMEOUT_MS);
     } catch (err) {
       this.log.debug('Could not confirm sleep mode with the camera:', err);
     }

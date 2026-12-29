@@ -94,6 +94,27 @@ test('sleep mode is forgotten when the settings cannot be read', async () => {
   assert.equal(client.currentState.sleepMode, undefined);
 });
 
+test('sleep mode is forgotten when the camera answers without saying it', async () => {
+  const { client } = clientWith(() => ({ statusCode: 200, settings: { volume: 50 } }));
+  client.state.sleepMode = true;
+  assert.equal(await client.confirmSleepMode(), false);
+  assert.equal(client.currentState.sleepMode, undefined);
+
+  const { client: bare } = clientWith(() => ({ statusCode: 200 }));
+  bare.state.sleepMode = true;
+  await bare.getSettings();
+  assert.equal(bare.currentState.sleepMode, undefined);
+});
+
+test('a silent camera last known to sleep holds live view for 5 seconds, not 10', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { client } = clientWith(() => null);
+  client.state.sleepMode = true;
+  const confirmed = client.confirmSleepMode();
+  t.mock.timers.tick(5_000);
+  assert.equal(await confirmed, false);
+});
+
 test('an old picture is not shown as the current one', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] });
   const { client } = clientWith(says(true));

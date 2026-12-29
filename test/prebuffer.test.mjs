@@ -73,15 +73,49 @@ test('settings unreadable: paused as "not answering", not as "sleep mode" from m
   await recorder.start();
   await settle();
   camera.answers = false;
-  await advance(t, SLEEP_RECHECK_MS * 3);
+  await advance(t, SLEEP_RECHECK_MS);
   assert.equal(resolver.asked, 0);
-  assert.equal(camera.reads, 1 + 3 * 2);
+  assert.equal(camera.reads, 1 + 2);
   assert.equal(log.count('Camera is off (sleep mode)'), 1);
   assert.equal(log.count('Camera is not answering'), 1);
 
   camera.answers = true;
   camera.asleep = false;
-  await advance(t, SLEEP_RECHECK_MS);
+  await advance(t, 10_000);
+  assert.equal(resolver.asked, 1);
+});
+
+test('not answering: asked again after 10, 30, 60 and 120 seconds, not after 5 minutes', async (t) => {
+  const { log, camera, resolver, recorder } = setUp(t);
+  camera.answers = false;
+  await recorder.start();
+  await settle();
+  assert.equal(camera.reads, 2);
+  for (const [wait, reads] of [[10_000, 4], [30_000, 6], [60_000, 8], [120_000, 10], [120_000, 12]]) {
+    await advance(t, wait - 1_000);
+    assert.equal(camera.reads, reads - 2);
+    await advance(t, 1_000);
+    assert.equal(camera.reads, reads);
+  }
+  assert.equal(resolver.asked, 0);
+  assert.equal(log.count('Camera is not answering'), 1);
+
+  camera.answers = true;
+  await advance(t, 120_000);
+  assert.equal(resolver.asked, 1);
+  assert.equal(log.count('Camera is on again'), 1);
+});
+
+test('a camera that is back after a short outage records again within seconds', async (t) => {
+  const { camera, resolver, recorder } = setUp(t);
+  camera.answers = false;
+  await recorder.start();
+  await settle();
+  await advance(t, 35_000);
+  assert.equal(resolver.asked, 0);
+
+  camera.answers = true;
+  await advance(t, 5_000);
   assert.equal(resolver.asked, 1);
 });
 

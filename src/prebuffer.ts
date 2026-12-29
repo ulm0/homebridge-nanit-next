@@ -14,7 +14,8 @@ export interface FMp4Segment {
 const RESTART_DELAYS_MS = [10_000, 30_000, 60_000, 120_000];
 const WS_WAIT_POLL_MS = 2_000;
 const WS_WAIT_MAX_MS = 30_000;
-// How often to re-read the camera's settings while it is in sleep mode
+// How often to re-read the camera's settings while it is in sleep mode. A camera that does not
+// answer is asked again after RESTART_DELAYS_MS instead: a short outage must not cost 5 minutes.
 const SLEEP_RECHECK_MS = 300_000;
 
 /**
@@ -173,7 +174,11 @@ export class NanitPrebuffer {
         this.log.info(offReason === 'sleep'
           ? `[${this.cameraName}] Camera is off (sleep mode): HKSV prebuffer paused until it is turned on`
           : `[${this.cameraName}] Camera is not answering (unplugged or off the network?): HKSV prebuffer paused, `
-            + `checked again every ${SLEEP_RECHECK_MS / 60_000} minutes`);
+            + 'trying again');
+      }
+      if (offReason === 'unreachable') {
+        this.scheduleRestart();
+        return;
       }
       this.sleepTimer = setTimeout(() => {
         this.sleepTimer = null;
