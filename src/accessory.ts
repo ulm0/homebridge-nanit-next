@@ -102,6 +102,11 @@ export class NanitCameraAccessory {
       recordingOptions,
     );
 
+    streamResolver.setCloudInUse(
+      cameraInfo.babyUid,
+      () => this.streamingDelegate.hasCloudSessions || (this.prebuffer?.usesCloudStream ?? false),
+    );
+
     if (config.keepStreamAlive && config.streamMode !== 'cloud') {
       this.keepAlive = new NanitStreamKeepAlive(
         log,

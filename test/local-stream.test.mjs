@@ -40,6 +40,8 @@ async function setup(t, knownIps = ['10.0.0.5']) {
   const request = (onAsked, isConnected = true) => resolver.getStreamSource('baby', {
     isConnected,
     async stopStreaming() {},
+    forgetLocalPush() {},
+    async stopPush() {},
     async startStreaming() { onAsked(); },
   });
   return { resolver, publish, end, request, found };

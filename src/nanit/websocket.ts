@@ -29,6 +29,20 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** The camera answered, and the answer was no. */
+export class RequestRefusedError extends Error {
+  constructor(readonly statusCode: number, statusMessage: unknown) {
+    super(`Request failed: ${statusCode} ${statusMessage ?? ''}`);
+  }
+}
+
+/** The request was never sent. */
+export class NotConnectedError extends Error {
+  constructor() {
+    super('WebSocket not connected');
+  }
+}
+
 export class NanitWebSocketClient {
   private ws: WebSocket | null = null;
   /** Local connection whose certificate is not checked yet, so ws does not know it. */
@@ -53,6 +67,8 @@ export class NanitWebSocketClient {
   /** Track of a playback request on its way, so that a start without a track does not replace it. */
   private pendingTrack: string | undefined;
   private unansweredPolls = 0;
+  /** URL of the push the camera is believed to be making: only a stop that names it ends it. */
+  private pushUrl: string | undefined;
 
   private state: CameraState = {
     sensors: {},
@@ -112,6 +128,8 @@ export class NanitWebSocketClient {
 
   private emitStateChange(partial: Partial<CameraState>): void {
     Object.assign(this.state, partial);
+    // A sleeping camera stops pushing
+    if (partial.sleepMode === true) this.pushUrl = undefined;
     for (const listener of this.stateListeners) {
       try {
         listener(partial);
@@ -137,8 +155,9 @@ export class NanitWebSocketClient {
       mode = 'cloud';
     }
 
-    this.connectionMode = mode;
+    // Before the mode changes: disconnect() needs the mode of the socket it closes
     this.disconnect();
+    this.connectionMode = mode;
 
     try {
       if (mode === 'local') {
@@ -395,6 +414,8 @@ export class NanitWebSocketClient {
     }
 
     this._isConnected = false;
+    // The camera ends its local push with the local connection
+    if (wasLocal) this.forgetLocalPush();
     this.stopKeepalive();
     this.emitStateChange({ isConnected: false });
 
@@ -508,9 +529,7 @@ export class NanitWebSocketClient {
       if (statusCode === 200) {
         pending.resolve(response);
       } else {
-        pending.reject(new Error(
-          `Request failed: ${statusCode} ${response.statusMessage ?? ''}`,
-        ));
+        pending.reject(new RequestRefusedError(statusCode, response.statusMessage));
       }
     }
 
@@ -816,7 +835,7 @@ export class NanitWebSocketClient {
   ): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('WebSocket not connected'));
+        reject(new NotConnectedError());
         return;
       }
 
@@ -841,32 +860,59 @@ export class NanitWebSocketClient {
   }
 
   async startStreaming(rtmpUrl: string): Promise<void> {
+    if (this.destroyed) throw new NotConnectedError();
     const redactedUrl = rtmpUrl.replace(/(\.\w{8})\w+$/, '$1...<redacted>');
     this.log.info(`Requesting camera to stream to ${redactedUrl}`);
-    await this.sendRequest('PUT_STREAMING', {
-      streaming: {
-        id: 'MOBILE',
-        status: 'STARTED',
-        rtmpUrl,
-      },
-    }, 20_000);
-    this.emitStateChange({ isStreaming: true });
-  }
-
-  async stopStreaming(): Promise<void> {
-    this.log.info('Requesting camera to stop streaming');
+    // Set before the answer: some cameras publish although the request times out
+    const previous = this.pushUrl;
+    this.pushUrl = rtmpUrl;
     try {
       await this.sendRequest('PUT_STREAMING', {
         streaming: {
           id: 'MOBILE',
-          status: 'STOPPED',
-          rtmpUrl: '',
+          status: 'STARTED',
+          rtmpUrl,
         },
-      });
-    } catch {
-      // Best effort
+      }, 20_000);
+    } catch (err) {
+      const rejected = err instanceof RequestRefusedError || err instanceof NotConnectedError;
+      // Unless a local drop or sleep mode cleared it meanwhile
+      if (rejected && this.pushUrl === rtmpUrl) this.pushUrl = previous;
+      throw err;
+    }
+    this.emitStateChange({ isStreaming: true });
+  }
+
+  async stopStreaming(timeoutMs = 10_000): Promise<void> {
+    const rtmpUrl = this.pushUrl;
+    this.pushUrl = undefined;
+    // A stop for a push the camera is not making is answered late and can end the next one
+    if (rtmpUrl) {
+      this.log.info('Requesting camera to stop streaming');
+      try {
+        await this.sendRequest('PUT_STREAMING', {
+          streaming: {
+            id: 'MOBILE',
+            status: 'STOPPED',
+            rtmpUrl,
+          },
+        }, timeoutMs);
+      } catch {
+        // Best effort. A cloud push may still be running, so the next stop has to name it again
+        if (rtmpUrl.startsWith('rtmps://')) this.pushUrl ??= rtmpUrl;
+      }
     }
     this.emitStateChange({ isStreaming: false });
+  }
+
+  /** Stops the push to this URL, and leaves any other push alone. */
+  async stopPush(rtmpUrl: string): Promise<void> {
+    if (this.pushUrl === rtmpUrl) await this.stopStreaming();
+  }
+
+  /** For when a push to this host has ended by itself. A cloud (rtmps) push outlives it. */
+  forgetLocalPush(): void {
+    if (!this.pushUrl?.startsWith('rtmps://')) this.pushUrl = undefined;
   }
 
 
@@ -947,6 +993,7 @@ export class NanitWebSocketClient {
   }
 
   disconnect(): void {
+    if (this._isConnected && this.connectionMode === 'local') this.forgetLocalPush();
     this.stopKeepalive();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -964,6 +1011,16 @@ export class NanitWebSocketClient {
       this.ws = null;
     }
     this._isConnected = false;
+  }
+
+  /** Stops our push while the connection is still open, then destroys the client. */
+  async shutdown(): Promise<void> {
+    // Nothing may reconnect or start a stream while the stop is on its way
+    this.destroyed = true;
+    this.connectId++;
+    // Homebridge gives a child bridge about 5 s to exit
+    if (this.pushUrl) await this.stopStreaming(2_000);
+    this.destroy();
   }
 
   destroy(): void {

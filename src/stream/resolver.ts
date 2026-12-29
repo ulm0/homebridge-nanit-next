@@ -23,6 +23,10 @@ export class StreamResolver {
    * never holds up another camera's.
    */
   private readonly negotiationLocks = new Map<string, Promise<StreamInfo>>();
+  /** The client that asked each camera to publish here, by baby UID. */
+  private readonly localClients = new Map<string, NanitWebSocketClient>();
+  /** Says for each baby UID whether live view or the prebuffer plays the cloud stream. */
+  private readonly cloudInUse = new Map<string, () => boolean>();
 
   constructor(
     private readonly log: Logging,
@@ -34,12 +38,17 @@ export class StreamResolver {
   ) {
     this.rtmpServer = new LocalRtmpServer(log, rtmpPort);
     this.configuredAddress = localAddress;
+    this.rtmpServer.onStreamEnded((babyUid) => this.localClients.get(babyUid)?.forgetLocalPush());
   }
 
   async initialize(): Promise<void> {
     if (this.mode === 'local' || this.mode === 'auto') {
       await this.rtmpServer.start();
     }
+  }
+
+  setCloudInUse(babyUid: string, inUse: () => boolean): void {
+    this.cloudInUse.set(babyUid, inUse);
   }
 
   /** Register a camera IP that is allowed to publish to the local RTMP server. */
@@ -189,6 +198,8 @@ export class StreamResolver {
     const streamKey = babyUid;
     const rtmpUrl = this.rtmpServer.getLocalRtmpUrl(streamKey, localAddress);
 
+    this.localClients.set(babyUid, wsClient);
+
     if (!this.rtmpServer.isStreamActive(streamKey)) {
       // An already active stream is handed out without asking the camera
       // anything, so the abort check only matters from here on. It runs
@@ -198,7 +209,9 @@ export class StreamResolver {
         throw new Error('Local stream negotiation cancelled');
       }
       try {
-        await wsClient.stopStreaming();
+        // A local push has ended, as nothing is publishing; a cloud push is stopped unless someone watches it
+        wsClient.forgetLocalPush();
+        if (!this.cloudInUse.get(babyUid)?.()) await wsClient.stopStreaming();
       } catch {
         // Best effort
       }
@@ -227,13 +240,8 @@ export class StreamResolver {
 
           this.log.warn(`Camera did not start publishing within timeout (attempt ${attempt}/${StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS})`);
 
-          if (attempt < StreamResolver.LOCAL_STREAM_MAX_ATTEMPTS) {
-            try {
-              await wsClient.stopStreaming();
-            } catch {
-              // Best effort before retry
-            }
-          }
+          // An accepted push without video still holds one of the camera's places
+          await wsClient.stopPush(rtmpUrl);
         }
       } finally {
         this.rtmpServer.expectPublisher(streamKey, false);
