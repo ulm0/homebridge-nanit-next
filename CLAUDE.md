@@ -5,7 +5,7 @@ Homebridge plugin for Nanit baby cameras. TypeScript (ESM), published to npm.
 ## Commands
 
 - `npm ci`, then `npm test`. `npm test` deletes `dist/`, recompiles and runs `node --test`. The tests import from `dist/`, so `node --test` alone after editing `src/` tests stale code.
-- There is no lint or format script. CI runs `npm test` on Node 20, 22 and 24.
+- There is no lint or format script. CI runs `npm test` on Node 24 and 26.
 
 ## Things that break silently
 

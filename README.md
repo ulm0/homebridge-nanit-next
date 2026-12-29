@@ -39,7 +39,7 @@ for supported platforms.
 ## Requirements
 
 - [Homebridge](https://homebridge.io) v1.11+ or v2.0+
-- Node.js 20+ or 22+
+- Node.js 24 or 26
 - [FFmpeg](https://ffmpeg.org/): included for most platforms, see [Live audio](#live-audio)
 - A Nanit account with at least one camera
 
