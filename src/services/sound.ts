@@ -14,6 +14,8 @@ export class SoundMachineService {
   private volume = 50;
   /** Counts On/Off writes, so a write that waited for the camera knows when a newer one has overtaken it. */
   private lastSetRequest = 0;
+  /** Ends the wait of an earlier "on" write, if one is still waiting for the camera. */
+  private endWait: (() => void) | undefined;
 
   constructor(
     private readonly accessory: NanitCameraAccessory,
@@ -84,6 +86,9 @@ export class SoundMachineService {
   private async setOn(value: CharacteristicValue): Promise<void> {
     const on = value as boolean;
     const request = ++this.lastSetRequest;
+    // HAP-NodeJS keeps the value of the write that finishes last, so an
+    // overtaken write has to finish before this one.
+    this.endWait?.();
     this.log.debug(`Setting sound machine: ${on}`);
     try {
       if (on) {
@@ -124,6 +129,7 @@ export class SoundMachineService {
     this.log.debug('Sound machine: camera is off, waiting for it to switch on');
     return new Promise((resolve) => {
       const done = () => {
+        this.endWait = undefined;
         clearTimeout(timer);
         unsubscribe();
         resolve();
@@ -132,6 +138,7 @@ export class SoundMachineService {
       const unsubscribe = this.wsClient.onStateChange((state) => {
         if (state.sleepMode === false) done();
       });
+      this.endWait = done;
     });
   }
 
