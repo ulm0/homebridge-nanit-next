@@ -31,8 +31,8 @@ The plugin uses the FFmpeg binary supplied by `ffmpeg-for-homebridge` by default
 including its `libfdk_aac` encoder for HomeKit AAC-ELD audio. An explicit
 `FFMPEG_PATH` environment variable takes precedence. If the bundled binary is
 unavailable on your platform, the plugin falls back to `ffmpeg` on your PATH.
-For live audio, that binary must include `libfdk_aac`; the plugin reports an
-error instead of silently encoding an incompatible AAC profile. See the
+For live audio, that binary must include `libfdk_aac`; without it the plugin logs
+an error and shows the live view without audio. See the
 [FFmpeg build requirements](https://github.com/homebridge/ffmpeg-for-homebridge#supported-platforms)
 for supported platforms.
 
@@ -40,7 +40,7 @@ for supported platforms.
 
 - [Homebridge](https://homebridge.io) v1.11+ or v2.0+
 - Node.js 20+ or 22+
-- [FFmpeg](https://ffmpeg.org/) installed on the system
+- [FFmpeg](https://ffmpeg.org/): included for most platforms, see [Live audio](#live-audio)
 - A Nanit account with at least one camera
 
 ## Installation
@@ -235,7 +235,7 @@ In cloud mode, FFmpeg reads the RTMPS stream directly from Nanit's media servers
 ## Troubleshooting
 
 - **Camera not appearing**: Check the Homebridge logs for authentication errors. Re-run the setup wizard.
-- **Stream not loading**: Ensure FFmpeg is installed (`ffmpeg -version`). Try cloud mode if local isn't working.
+- **Stream not loading**: Look for `ffmpeg error` in the log. If it says `ENOENT`, install FFmpeg or set `FFMPEG_PATH`. Try cloud mode if local isn't working.
 - **Local streaming issues**: Verify the camera's local IP is correct and reachable from the Homebridge host.
 - **MFA not working**: Make sure you enter the code promptly — MFA tokens expire quickly.
 
