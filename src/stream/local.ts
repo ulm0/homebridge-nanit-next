@@ -4,9 +4,6 @@ import { pickPort } from 'pick-port';
 /** A camera that lost its address never closes the connection; its video stops for good. */
 const PUBLISHER_IDLE_TIMEOUT_MS = 15_000;
 
-/** How often to confirm received video: half of the 5,000,000-byte window node-media-server announces. */
-const ACK_INTERVAL_BYTES = 2_500_000;
-
 /** The parts of a node-media-server session that the media guard uses. */
 interface RtmpSession {
   socket: {
@@ -14,10 +11,8 @@ interface RtmpSession {
     destroy(): void;
     setTimeout(ms: number, onTimeout: () => void): void;
     once(event: 'close', listener: () => void): void;
-    on(event: 'data', listener: () => void): void;
-    bytesRead: number;
   };
-  rtmp: { onPacketCallback: (packet: unknown) => void; sendACK(size: number): void };
+  rtmp: { onPacketCallback: (packet: unknown) => void };
   broadcast: {
     publisher: RtmpSession | null;
     subscribers: Map<string, unknown>;
@@ -40,21 +35,6 @@ function forwardPublisherOnly(session: RtmpSession): void {
       session.broadcast.broadcastMessage(packet);
     }
   };
-}
-
-/**
- * node-media-server announces an acknowledgement window but never acknowledges anything,
- * and RTMP lets a publisher stop sending once the window is full.
- */
-function acknowledgeReceived(session: RtmpSession): void {
-  let acknowledged = 0;
-  session.socket.on('data', () => {
-    const received = session.socket.bytesRead;
-    if (received - acknowledged < ACK_INTERVAL_BYTES) return;
-    acknowledged = received;
-    // The field has 32 bits and wraps around, after some hours of video
-    session.rtmp.sendACK(received % 2 ** 32);
-  });
 }
 
 /**
@@ -189,7 +169,6 @@ export class LocalRtmpServer {
       }
       this.log.debug(`RTMP stream publishing: ${streamPath}`);
       this.activeStreams.set(streamPath, rtmpSession);
-      acknowledgeReceived(rtmpSession);
 
       rtmpSession.socket.setTimeout(PUBLISHER_IDLE_TIMEOUT_MS, () => {
         this.log.warn(`RTMP publisher sent nothing for ${PUBLISHER_IDLE_TIMEOUT_MS / 1000}s, closing it: ${streamPath}`);
