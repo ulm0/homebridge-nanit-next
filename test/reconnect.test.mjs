@@ -139,3 +139,35 @@ test('a mistyped local address falls back to the cloud without a late crash', as
   assert.deepEqual(net.attempts, ['cloud']);
   assert.equal(ws.isConnected, true);
 });
+
+test('a camera that keeps dropping the local connection is controlled through the cloud', async t => {
+  const { ws, net } = client(t, { local: true });
+  await ws.connectAuto();
+  for (let i = 0; i < 3; i++) {
+    assert.equal(ws.connectionMode, 'local');
+    await advance(t, 40_000);
+    ws.onDisconnected(1006, '');
+    await advance(t, 5_000);
+  }
+  assert.equal(ws.connectionMode, 'cloud');
+  net.attempts.length = 0;
+  ws.onDisconnected(1006, '');
+  await advance(t, 5_000);
+  assert.deepEqual(net.attempts, ['cloud']);
+});
+
+test('occasional drops and failed attempts do not give up the local connection', async t => {
+  const { ws } = client(t, { local: true });
+  await ws.connectAuto();
+  for (let i = 0; i < 6; i++) {
+    // An early drop, a reconnect that fails, then a connection that lasts
+    await advance(t, 40_000);
+    ws.onDisconnected(1006, '');
+    ws.onDisconnected(1006, '');
+    await advance(t, 5_000);
+    await advance(t, 130_000);
+    ws.onDisconnected(1006, '');
+    await advance(t, 5_000);
+    assert.equal(ws.connectionMode, 'local');
+  }
+});

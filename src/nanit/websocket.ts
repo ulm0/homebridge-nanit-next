@@ -8,6 +8,7 @@ import {
   WS_KEEPALIVE_INTERVAL_MS,
   WS_RECONNECT_DELAYS,
   LOCAL_CONNECT_TIMEOUT_MS,
+  LOCAL_STABLE_MS,
 } from '../settings.js';
 import type { AuthManager } from './auth.js';
 import type { NanitApiClient } from './api.js';
@@ -37,7 +38,7 @@ export class NanitWebSocketClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private connectedAtMs = 0;
-  private localRapidDisconnects = 0;
+  private localEarlyDrops = 0;
   private preferCloudUntilMs = 0;
   private requestId = 0;
   private pendingRequests = new Map<number, PendingRequest>();
@@ -355,7 +356,7 @@ export class NanitWebSocketClient {
     this.connectedAtMs = Date.now();
     this.reconnectAttempt = 0;
     if (this.connectionMode === 'cloud') {
-      this.localRapidDisconnects = 0;
+      this.localEarlyDrops = 0;
     }
     this.log.info(`Nanit WebSocket connected (${this.connectionMode})`);
     this.emitStateChange({ isConnected: true });
@@ -376,10 +377,11 @@ export class NanitWebSocketClient {
   }
 
   private onDisconnected(code: number, reason: string): void {
-    const connectedForMs = this.connectedAtMs > 0 ? Date.now() - this.connectedAtMs : 0;
-    if (this.connectionMode === 'local' && code === 1006 && connectedForMs > 0 && connectedForMs < 5_000) {
-      this.localRapidDisconnects++;
-      if (this.localRapidDisconnects >= 3) {
+    // A local attempt that never opened also ends here, and says nothing about how long connections last
+    const wasLocal = this._isConnected && this.connectionMode === 'local';
+    if (wasLocal && code === 1006 && Date.now() - this.connectedAtMs < LOCAL_STABLE_MS) {
+      this.localEarlyDrops++;
+      if (this.localEarlyDrops >= 3) {
         // Session-lifetime preference. Local WS is unusable for sustained
         // control on this firmware; resets only on plugin restart.
         this.preferCloudUntilMs = Number.POSITIVE_INFINITY;
@@ -388,8 +390,8 @@ export class NanitWebSocketClient {
           'Local WebSocket drops repeatedly; using cloud WebSocket for the rest of this session.',
         );
       }
-    } else if (this.connectionMode === 'local' && code !== 1006) {
-      this.localRapidDisconnects = 0;
+    } else if (wasLocal) {
+      this.localEarlyDrops = 0;
     }
 
     this._isConnected = false;
