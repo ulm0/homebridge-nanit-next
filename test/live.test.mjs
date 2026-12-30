@@ -136,7 +136,52 @@ test('an old picture is not shown as the current one', async (t) => {
   // In sleep mode not even what Nanit's own service returns: it can be the last picture before sleep
   fresh = picture;
   client.state.sleepMode = true;
+  delegate.cameraOffSnapshot = Promise.resolve(null);
   assert.match((await snapshot(delegate)).err.message, /sleep mode/);
+});
+
+test('snapshots of a sleeping camera are the dark frame, also when it falls asleep during the request', async () => {
+  const { client } = clientWith(says(true));
+  const dark = Buffer.from('dark');
+  const { delegate } = delegateWith(client, {
+    resolver: { getActiveLocalPlayUrl: () => null },
+    nanitApi: { getSnapshot: async () => { client.processSettings({ sleepMode: true }); return Buffer.from('picture'); } },
+  });
+  delegate.cameraOffSnapshot = Promise.resolve(dark);
+  assert.equal((await snapshot(delegate)).picture, dark);
+  assert.equal((await snapshot(delegate)).picture, dark);
+});
+
+test('a camera that falls asleep while live view starts gets a stop, and nothing stays "starting"', async () => {
+  const { client } = clientWith(says(true));
+  let stops = 0;
+  const { delegate } = delegateWith(client, { resolver: {
+    getStreamSource: async () => { client.processSettings({ sleepMode: true }); return { url: 'rtmp://127.0.0.1:1/x', type: 'local' }; },
+    stopStream: async () => { stops++; },
+  } });
+  assert.match((await start(delegate)).message, /sleep mode/);
+  assert.equal(stops, 1);
+  assert.equal(delegate.hasCloudOrStartingSessions, false);
+});
+
+test('sleep mode ends an open live view and shows the camera as off in HomeKit until it wakes', () => {
+  const { client } = clientWith(says(true));
+  const { delegate } = delegateWith(client, { resolver: { stopStream: async () => {} } });
+  const off = { value: undefined, updateValue(value) { this.value = value; } };
+  const ended = [];
+  delegate.hap.Characteristic = { ManuallyDisabled: 'ManuallyDisabled' };
+  delegate.controller.recordingManagement = { operatingModeService: { getCharacteristic: () => off } };
+  delegate.controller.forceStopStreamingSession = (id) => ended.push(id);
+  delegate.ongoingSessions.set('s1', { source: 'local' });
+
+  client.processSettings({ volume: 50 });
+  assert.equal(off.value, undefined);
+  client.processSettings({ sleepMode: true });
+  assert.equal(off.value, true);
+  assert.deepEqual(ended, ['s1']);
+  assert.equal(delegate.ongoingSessions.size, 0);
+  client.processSettings({ sleepMode: false });
+  assert.equal(off.value, false);
 });
 
 test('sleep mode is forgotten when the link is lost', () => {

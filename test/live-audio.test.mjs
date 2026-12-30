@@ -60,7 +60,7 @@ echo "$@" > "${dir}/args.tmp" && mv "${dir}/args.tmp" "${dir}/args"
   const log = { debug() {}, info() {}, warn() {}, error: (...args) => errors.push(args.join(' ')) };
   const hap = { SRTPCryptoSuites: {}, H264Profile: {}, H264Level: {}, CameraController: class {} };
   const resolver = { getStreamSource: async () => ({ url: 'rtmp://127.0.0.1:1/live/baby', type: 'local' }), stopStream: async () => {} };
-  const delegate = new NanitStreamingDelegate(log, hap, { on() {} }, 'Cam', 'baby', resolver, { confirmSleepMode: async () => false }, {}, {});
+  const delegate = new NanitStreamingDelegate(log, hap, { on() {} }, 'Cam', 'baby', resolver, { confirmSleepMode: async () => false, onStateChange() {}, currentState: {} }, {}, {});
   const srtp = Buffer.alloc(30);
   delegate.pendingSessions.set('s1', { address: '127.0.0.1', videoPort: 1, videoReturnPort: 0, videoSRTP: srtp, videoSSRC: 1, audioPort: 1, audioSRTP: srtp, audioSSRC: 2 });
   const error = await new Promise(resolve => delegate.startStream({

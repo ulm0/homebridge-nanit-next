@@ -381,9 +381,10 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     // view or the prebuffer still needs it (stopStream() decides that).
     if (this.isCameraOff) {
       this.log.debug(`[${this.cameraName}] Camera switched off while the live view was being prepared`);
+      this.startingSessions.delete(request.sessionID);
       this.pendingSessions.delete(request.sessionID);
       this.stopStream(request.sessionID);
-      callback(new Error('Camera is switched off'));
+      callback(new Error('Camera is in sleep mode'));
       return;
     }
 
