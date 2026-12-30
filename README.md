@@ -226,7 +226,7 @@ This plugin communicates with Nanit cameras using the same protocol as the offic
 
 In local mode, the plugin tells the camera (via WebSocket) to push its RTMP stream to a local server running on the Homebridge host. FFmpeg then transcodes this to SRTP for HomeKit. This provides the lowest latency.
 
-The camera is controlled over its local WebSocket. If it does not answer at its known address, for example after a changed DHCP lease, the plugin controls it through Nanit's cloud instead, also in `local` mode. Local video still goes straight to the Homebridge host. If you set the camera's `localIp`, its video is only accepted from that address, so update `localIp` when the address changes.
+The camera is controlled over its local WebSocket. If it does not answer at its known address, for example after a changed DHCP lease, the plugin controls it through Nanit's cloud instead, also in `local` mode. The same happens, until Homebridge restarts, when the camera drops the local connection three times in a row within two minutes of connecting. Local video still goes straight to the Homebridge host. If you set the camera's `localIp`, its video is only accepted from that address, so update `localIp` when the address changes.
 
 ### Cloud Streaming
 
