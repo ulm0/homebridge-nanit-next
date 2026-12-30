@@ -71,10 +71,11 @@ test('an old "asleep" in memory does not refuse live view of an awake or silent 
   }
 });
 
-test('cloud video fails when the camera refuses or was never asked, not when it answers late', async (t) => {
+test('cloud video fails when the camera was never asked, not when it refuses or answers late', async (t) => {
   const make = () => new StreamResolver(makeLog(), { getCloudStreamUrl: async () => 'rtmps://h/nanit/b.t' }, 'cloud');
 
-  await assert.rejects(make().getStreamSource('baby', clientWith(refuses).client), /403/);
+  // An awake camera that already streams to the cloud refuses, and the URL plays all the same
+  assert.equal((await make().getStreamSource('baby', clientWith(refuses).client)).type, 'cloud');
 
   const { client: offline } = clientWith(refuses);
   offline.ws = null;
