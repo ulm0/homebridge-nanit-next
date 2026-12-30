@@ -23,6 +23,7 @@ import {
   AudioStreamingSamplerate,
   StreamRequestTypes,
 } from 'homebridge';
+import { execFile } from 'node:child_process';
 import { createSocket, type Socket } from 'node:dgram';
 import { pickPort } from 'pick-port';
 import { FfmpegProcess, findFfmpeg, detectAacEncoder, captureSnapshot } from './utils.js';
@@ -69,6 +70,8 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
   private cachedSnapshot: { data: Buffer; takenAt: number } | null = null;
   /** Sessions between the start request and the choice of their source. */
   private readonly startingSessions = new Set<string>();
+  /** Dark placeholder shown while the camera is switched off; rendered once, lazily. */
+  private cameraOffSnapshot: Promise<Buffer | null> | null = null;
 
   private readonly maxWidth: number;
   private readonly maxHeight: number;
@@ -136,6 +139,18 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
       }
     });
 
+    // Camera switched off: tell HomeKit, and end any live view in progress.
+    wsClient.onStateChange((state) => {
+      if (state.sleepMode === undefined) return;
+      this.publishCameraOff(state.sleepMode);
+      if (state.sleepMode !== true || this.ongoingSessions.size === 0) return;
+      this.log.info(`[${this.cameraName}] Camera switched off, ending live view`);
+      for (const sessionId of [...this.ongoingSessions.keys()]) {
+        this.controller.forceStopStreamingSession(sessionId);
+        this.stopStream(sessionId);
+      }
+    });
+
     const options: CameraControllerOptions = {
       cameraStreamCount: 2,
       delegate: this,
@@ -183,14 +198,43 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     this.controller = new hap.CameraController(options);
   }
 
+  /**
+   * Reports the camera being switched off (Nanit "sleep mode") to HomeKit
+   * through the Camera Operating Mode service's optional Manually Disabled
+   * characteristic, which HomeKit defines for a physical privacy switch.
+   * The Home app then shows the camera as "Off" and does not ask for a
+   * stream or a snapshot; it also turns HKSV recording off and back on by
+   * itself. Without this, the Home app re-sends a failed stream request
+   * about 13 times per second for as long as the live view stays open.
+   *
+   * The service only exists when HKSV recording is configured, and the
+   * characteristic's HAP format is bool. Homebridge persists its value in
+   * the cached accessory, so it survives a restart; it is only sent on a
+   * known camera state, never at construction.
+   */
+  private publishCameraOff(off: boolean): void {
+    const operatingMode = this.controller.recordingManagement?.operatingModeService;
+    if (!operatingMode) return;
+    const characteristic = operatingMode.getCharacteristic(this.hap.Characteristic.ManuallyDisabled);
+    // HAP-NodeJS keeps this boolean as 0 or 1
+    if (Boolean(characteristic.value) === off) return;
+    this.log.info(`[${this.cameraName}] Telling HomeKit the camera is ${off ? 'off' : 'on'}`);
+    characteristic.updateValue(off);
+  }
+
   async handleSnapshotRequest(request: SnapshotRequest, callback: SnapshotRequestCallback): Promise<void> {
     const width = request.width ?? this.maxWidth;
     const height = request.height ?? this.maxHeight;
 
-    // A sleeping camera has no current picture: an older one would look like now
+    // Camera switched off: show a dark frame, as an older picture would look like now.
     if (await this.wsClient.confirmSleepMode()) {
       this.log.debug(`[${this.cameraName}] No snapshot: camera is in sleep mode`);
-      callback(new Error('Camera is in sleep mode'));
+      const off = await this.getCameraOffSnapshot();
+      if (off) {
+        callback(undefined, off);
+      } else {
+        callback(new Error('Camera is in sleep mode'));
+      }
       return;
     }
 
@@ -203,7 +247,7 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
         const frame = await captureSnapshot(this.videoProcessor, localPlayUrl, width, height);
         if (frame && frame.length > 0) {
           this.cachedSnapshot = { data: frame, takenAt: Date.now() };
-          callback(undefined, frame);
+          callback(undefined, await this.snapshotForHomeKit(frame));
           return;
         }
       } catch (err) {
@@ -216,7 +260,7 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
       const snapshot = await this.nanitApi.getSnapshot(this.babyUid);
       if (snapshot && snapshot.length > 0) {
         this.cachedSnapshot = { data: snapshot, takenAt: Date.now() };
-        callback(undefined, snapshot);
+        callback(undefined, await this.snapshotForHomeKit(snapshot));
         return;
       }
     } catch (err) {
@@ -226,12 +270,22 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     // 3. Return the last cached snapshot while it is recent enough to pass for the current one
     if (this.cachedSnapshot && Date.now() - this.cachedSnapshot.takenAt <= SNAPSHOT_MAX_AGE_MS) {
       this.log.debug(`[${this.cameraName}] Using cached snapshot`);
-      callback(undefined, this.cachedSnapshot.data);
+      callback(undefined, await this.snapshotForHomeKit(this.cachedSnapshot.data));
       return;
     }
 
     this.log.debug(`[${this.cameraName}] No snapshot available`);
     callback(new Error('No snapshot available'));
+  }
+
+  /**
+   * The image to hand HomeKit for a snapshot that was fetched while the
+   * camera was on: the image itself, or the dark frame when the camera was
+   * switched off in the meantime. The real image stays cached either way.
+   */
+  private async snapshotForHomeKit(image: Buffer): Promise<Buffer> {
+    if (!this.isCameraOff) return image;
+    return (await this.getCameraOffSnapshot()) ?? image;
   }
 
   async prepareStream(request: PrepareStreamRequest, callback: PrepareStreamCallback): Promise<void> {
@@ -318,6 +372,20 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
       this.startingSessions.delete(request.sessionID);
       this.log.error(`[${this.cameraName}] Failed to get stream source:`, err);
       callback(err as Error);
+      return;
+    }
+
+    // The camera may have been switched off while the stream was negotiated.
+    // The session is not in ongoingSessions yet, so the state listener could
+    // not end it; fail the start here instead of launching FFmpeg, and send
+    // the camera a stop for the stream just negotiated, unless another live
+    // view or the prebuffer still needs it (stopStream() decides that).
+    if (this.isCameraOff) {
+      this.log.debug(`[${this.cameraName}] Camera switched off while the live view was being prepared`);
+      this.startingSessions.delete(request.sessionID);
+      this.pendingSessions.delete(request.sessionID);
+      this.stopStream(request.sessionID);
+      callback(new Error('Camera is in sleep mode'));
       return;
     }
 
@@ -554,6 +622,37 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     activeSession.stopAudio = () => {
       returnProcess.stop();
     };
+  }
+
+  /** True while the camera is switched off (Nanit "sleep mode"). */
+  private get isCameraOff(): boolean {
+    return this.wsClient.currentState.sleepMode === true;
+  }
+
+  private getCameraOffSnapshot(): Promise<Buffer | null> {
+    if (!this.cameraOffSnapshot) {
+      this.cameraOffSnapshot = new Promise<Buffer | null>((resolve) => {
+        execFile(
+          this.videoProcessor,
+          [
+            '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', `color=c=0x101012:s=${this.maxWidth}x${this.maxHeight}`,
+            '-frames:v', '1', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1',
+          ],
+          { encoding: 'buffer', timeout: 5_000 },
+          (err, stdout) => {
+            if (err || stdout.length === 0) {
+              this.log.warn(`[${this.cameraName}] Could not render camera-off snapshot:`, err);
+              this.cameraOffSnapshot = null; // retry next time
+              resolve(null);
+              return;
+            }
+            resolve(stdout);
+          },
+        );
+      });
+    }
+    return this.cameraOffSnapshot;
   }
 
   private stopStream(sessionId: string): void {
