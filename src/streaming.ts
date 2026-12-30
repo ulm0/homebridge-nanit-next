@@ -31,6 +31,9 @@ import type { NanitWebSocketClient } from './nanit/websocket.js';
 import type { NanitApiClient } from './nanit/api.js';
 import type { NanitPlatformConfig } from './settings.js';
 
+/** How old a kept picture may be and still pass for the current one. */
+const SNAPSHOT_MAX_AGE_MS = 60_000;
+
 interface SessionInfo {
   address: string;
   ipv6: boolean;
@@ -63,9 +66,9 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
   private readonly videoProcessor: string;
   private readonly pendingSessions = new Map<string, SessionInfo>();
   private readonly ongoingSessions = new Map<string, ActiveSession>();
+  private cachedSnapshot: { data: Buffer; takenAt: number } | null = null;
   /** Sessions between the start request and the choice of their source. */
   private readonly startingSessions = new Set<string>();
-  private cachedSnapshot: Buffer | null = null;
 
   private readonly maxWidth: number;
   private readonly maxHeight: number;
@@ -184,6 +187,13 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     const width = request.width ?? this.maxWidth;
     const height = request.height ?? this.maxHeight;
 
+    // A sleeping camera has no current picture: an older one would look like now
+    if (await this.wsClient.confirmSleepMode()) {
+      this.log.debug(`[${this.cameraName}] No snapshot: camera is in sleep mode`);
+      callback(new Error('Camera is in sleep mode'));
+      return;
+    }
+
     // 1. Prefer a frame from the live local RTMP stream when one is publishing:
     //    it is current, and needs no round trip to Nanit's cloud.
     const localPlayUrl = this.streamResolver.getActiveLocalPlayUrl(this.babyUid);
@@ -192,7 +202,7 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
       try {
         const frame = await captureSnapshot(this.videoProcessor, localPlayUrl, width, height);
         if (frame && frame.length > 0) {
-          this.cachedSnapshot = frame;
+          this.cachedSnapshot = { data: frame, takenAt: Date.now() };
           callback(undefined, frame);
           return;
         }
@@ -205,7 +215,7 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     try {
       const snapshot = await this.nanitApi.getSnapshot(this.babyUid);
       if (snapshot && snapshot.length > 0) {
-        this.cachedSnapshot = snapshot;
+        this.cachedSnapshot = { data: snapshot, takenAt: Date.now() };
         callback(undefined, snapshot);
         return;
       }
@@ -213,10 +223,10 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
       this.log.warn(`[${this.cameraName}] Failed to fetch REST snapshot:`, err);
     }
 
-    // 3. Return the last cached snapshot if available
-    if (this.cachedSnapshot) {
+    // 3. Return the last cached snapshot while it is recent enough to pass for the current one
+    if (this.cachedSnapshot && Date.now() - this.cachedSnapshot.takenAt <= SNAPSHOT_MAX_AGE_MS) {
       this.log.debug(`[${this.cameraName}] Using cached snapshot`);
-      callback(undefined, this.cachedSnapshot);
+      callback(undefined, this.cachedSnapshot.data);
       return;
     }
 
@@ -293,6 +303,14 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     }
 
     this.startingSessions.add(request.sessionID);
+    if (await this.wsClient.confirmSleepMode()) {
+      this.log.info(`[${this.cameraName}] No live view: camera is in sleep mode`);
+      this.startingSessions.delete(request.sessionID);
+      this.pendingSessions.delete(request.sessionID);
+      callback(new Error('Camera is in sleep mode'));
+      return;
+    }
+
     let streamInfo;
     try {
       streamInfo = await this.streamResolver.getStreamSource(this.babyUid, this.wsClient);

@@ -19,7 +19,10 @@ import { NanitWebSocketClient } from './nanit/websocket.js';
 import { StreamResolver } from './stream/resolver.js';
 import { NanitCameraAccessory } from './accessory.js';
 import { loadProto } from './nanit/protobuf/index.js';
-import type { CameraInfo } from './nanit/types.js';
+import type { Baby, CameraInfo } from './nanit/types.js';
+
+/** Waits between tries to sign in and read the camera list at start; the last one repeats. */
+const START_RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000];
 
 export class NanitPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
@@ -37,6 +40,8 @@ export class NanitPlatform implements DynamicPlatformPlugin {
   private readonly pluginConfig: NanitPlatformConfig;
   private readonly discoveredCameraIpsPath: string;
   private discoveredCameraIps: Record<string, string> = {};
+  private startRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private shuttingDown = false;
   private readonly certificatesPath: string;
   private certificates: Record<string, string> = {};
   private certificatesUnreadable = false;
@@ -78,6 +83,8 @@ export class NanitPlatform implements DynamicPlatformPlugin {
     });
 
     this.api.on('shutdown', () => {
+      this.shuttingDown = true;
+      if (this.startRetryTimer) clearTimeout(this.startRetryTimer);
       for (const cam of this.cameraAccessories) {
         cam.destroy();
       }
@@ -117,23 +124,8 @@ export class NanitPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    this.log.info('Nanit: authenticating...');
-    try {
-      await this.auth.ensureValidToken();
-    } catch (err) {
-      this.log.error('Nanit: authentication failed:', err);
-      return;
-    }
-    this.log.info('Nanit: authenticated successfully');
-
-    this.log.info('Nanit: fetching babies/cameras...');
-    let babies;
-    try {
-      babies = await this.nanitApi.getBabies();
-    } catch (err) {
-      this.log.error('Nanit: failed to fetch babies:', err);
-      return;
-    }
+    const babies = await this.signInAndListCameras();
+    if (!babies || this.shuttingDown) return;
 
     if (babies.length === 0) {
       this.log.warn('Nanit: no babies/cameras found in your account');
@@ -277,6 +269,36 @@ export class NanitPlatform implements DynamicPlatformPlugin {
         this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
       }
     }
+  }
+
+  /**
+   * Signs in and reads the camera list, trying again until Nanit answers: until then Home shows the
+   * stored values of the accessory as if they were current. Returns null when trying again cannot help.
+   */
+  private async signInAndListCameras(): Promise<Baby[] | null> {
+    for (let attempt = 0; !this.shuttingDown; attempt++) {
+      try {
+        this.log.info('Nanit: authenticating...');
+        await this.auth.ensureValidToken();
+        this.log.info('Nanit: authenticated successfully');
+
+        this.log.info('Nanit: fetching babies/cameras...');
+        return await this.nanitApi.getBabies();
+      } catch (err) {
+        if (this.shuttingDown) break;
+        // The sign-in is dropped when Nanit says that it has expired
+        if (!this.auth.refreshToken) {
+          this.log.error('Nanit: the sign-in has expired. Sign in again in the plugin settings, then restart the plugin.');
+          return null;
+        }
+        const delayMs = START_RETRY_DELAYS_MS[Math.min(attempt, START_RETRY_DELAYS_MS.length - 1)];
+        this.log.warn(`Nanit: could not sign in or read the camera list, trying again in ${delayMs / 1000}s:`, err);
+        await new Promise<void>((resolve) => {
+          this.startRetryTimer = setTimeout(resolve, delayMs);
+        });
+      }
+    }
+    return null;
   }
 
   private async loadDiscoveredCameraIps(): Promise<void> {
