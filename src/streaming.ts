@@ -91,7 +91,10 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
    * choosing its source and may end up there.
    */
   get hasCloudOrStartingSessions(): boolean {
-    if (this.startingSessions.size > 0) return true;
+    return this.startingSessions.size > 0 || this.hasCloudSessions;
+  }
+
+  get hasCloudSessions(): boolean {
     for (const session of this.ongoingSessions.values()) {
       if (session.source === 'cloud') return true;
     }

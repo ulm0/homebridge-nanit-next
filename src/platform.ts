@@ -85,13 +85,12 @@ export class NanitPlatform implements DynamicPlatformPlugin {
     this.api.on('shutdown', () => {
       this.shuttingDown = true;
       if (this.startRetryTimer) clearTimeout(this.startRetryTimer);
-      for (const ws of this.wsClients.values()) {
-        ws.destroy();
-      }
       for (const cam of this.cameraAccessories) {
         cam.destroy();
       }
-      this.streamResolver.shutdown();
+      const closed = Array.from(this.wsClients.values(), ws => ws.shutdown());
+      // After the stops: a push must still be running when its stop arrives
+      void Promise.all(closed).then(() => this.streamResolver.shutdown());
     });
   }
 
