@@ -131,8 +131,8 @@ export class NanitWebSocketClient {
 
   private emitStateChange(partial: Partial<CameraState>): void {
     Object.assign(this.state, partial);
-    // A sleeping camera stops pushing
-    if (partial.sleepMode === true) this.pushUrl = undefined;
+    // A sleeping camera stops pushing, but may resume by itself when it wakes: a cloud push stays known
+    if (partial.sleepMode === true) this.forgetLocalPush();
     for (const listener of this.stateListeners) {
       try {
         listener(partial);
@@ -967,6 +967,11 @@ export class NanitWebSocketClient {
   /** For when a push to this host has ended by itself. A cloud (rtmps) push outlives it. */
   forgetLocalPush(): void {
     if (!this.pushUrl?.startsWith('rtmps://')) this.pushUrl = undefined;
+  }
+
+  /** For a push to this host that is running: the camera resumes one by itself after sleep mode. */
+  rememberLocalPush(rtmpUrl: string): void {
+    this.pushUrl ??= rtmpUrl;
   }
 
 

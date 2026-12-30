@@ -76,12 +76,39 @@ test('a start that times out is remembered', async t => {
   assert.deepEqual(net.stops(), [LOCAL]);
 });
 
-test('sleep mode ends the push', async t => {
+test('sleep mode ends the local push', async t => {
   const { ws, net } = client(t);
-  await ws.startStreaming(CLOUD);
+  await ws.startStreaming(LOCAL);
   ws.processSettings({ sleepMode: true });
   await ws.stopStreaming();
   assert.deepEqual(net.stops(), []);
+});
+
+test('a cloud push can still be stopped after sleep mode, also when a stop during sleep was refused', async t => {
+  const { ws, net } = client(t);
+  await ws.startStreaming(CLOUD);
+  ws.processSettings({ sleepMode: true });
+  net.answer = 400;
+  await ws.stopStreaming();
+  ws.processSettings({ sleepMode: false });
+  net.answer = 200;
+  await ws.stopStreaming();
+  await ws.stopStreaming();
+  assert.deepEqual(net.stops(), [CLOUD, CLOUD]);
+});
+
+test('a local push that the camera resumed after sleep mode can be stopped', async t => {
+  const { ws, net } = client(t);
+  const { resolver, end, resume } = resolverFor(true);
+  await resolver.ensureLocalStream('baby', ws);
+  const [[, url]] = net.sent;
+  ws.processSettings({ sleepMode: true });
+  end();
+  ws.processSettings({ sleepMode: false });
+  resume();
+  await resolver.ensureLocalStream('baby', ws);
+  await ws.stopStreaming();
+  assert.deepEqual(net.sent, [['STARTED', url], ['STOPPED', url]]);
 });
 
 for (const [name, drop] of [
@@ -125,7 +152,11 @@ function resolverFor(publishes) {
     if (publishes) server.activeStreams.set('/live/baby', session);
     return publishes;
   };
-  return { resolver, end: () => server.endStream('/live/baby', session) };
+  return {
+    resolver,
+    end: () => server.endStream('/live/baby', session),
+    resume: () => server.activeStreams.set('/live/baby', session),
+  };
 }
 
 test('a local push that ended gets no stop', async t => {

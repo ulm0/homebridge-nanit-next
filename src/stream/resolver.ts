@@ -254,6 +254,8 @@ export class StreamResolver {
       if (!ready) {
         throw new Error('Camera did not start publishing after all retry attempts');
       }
+    } else {
+      wsClient.rememberLocalPush(rtmpUrl);
     }
 
     const publisherIp = this.rtmpServer.getPublisherIp(streamKey);
