@@ -167,7 +167,8 @@ test('a camera that falls asleep while live view starts gets a stop, and nothing
 test('sleep mode ends an open live view and shows the camera as off in HomeKit until it wakes', () => {
   const { client } = clientWith(says(true));
   const { delegate } = delegateWith(client, { resolver: { stopStream: async () => {} } });
-  const off = { value: undefined, updateValue(value) { this.value = value; } };
+  // Like HAP-NodeJS, which keeps a boolean as 0 or 1
+  const off = { value: 0, updates: 0, updateValue(value) { this.value = value ? 1 : 0; this.updates++; } };
   const ended = [];
   delegate.hap.Characteristic = { ManuallyDisabled: 'ManuallyDisabled' };
   delegate.controller.recordingManagement = { operatingModeService: { getCharacteristic: () => off } };
@@ -175,13 +176,17 @@ test('sleep mode ends an open live view and shows the camera as off in HomeKit u
   delegate.ongoingSessions.set('s1', { source: 'local' });
 
   client.processSettings({ volume: 50 });
-  assert.equal(off.value, undefined);
+  assert.equal(off.updates, 0);
   client.processSettings({ sleepMode: true });
-  assert.equal(off.value, true);
+  client.processSettings({ sleepMode: true });
+  assert.equal(off.value, 1);
+  assert.equal(off.updates, 1);
   assert.deepEqual(ended, ['s1']);
   assert.equal(delegate.ongoingSessions.size, 0);
   client.processSettings({ sleepMode: false });
-  assert.equal(off.value, false);
+  client.processSettings({ sleepMode: false });
+  assert.equal(off.value, 0);
+  assert.equal(off.updates, 2);
 });
 
 test('sleep mode is forgotten when the link is lost', () => {

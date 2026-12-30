@@ -216,7 +216,8 @@ export class NanitStreamingDelegate implements CameraStreamingDelegate {
     const operatingMode = this.controller.recordingManagement?.operatingModeService;
     if (!operatingMode) return;
     const characteristic = operatingMode.getCharacteristic(this.hap.Characteristic.ManuallyDisabled);
-    if (characteristic.value === off) return;
+    // HAP-NodeJS keeps this boolean as 0 or 1
+    if (Boolean(characteristic.value) === off) return;
     this.log.info(`[${this.cameraName}] Telling HomeKit the camera is ${off ? 'off' : 'on'}`);
     characteristic.updateValue(off);
   }
