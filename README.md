@@ -31,6 +31,8 @@ The plugin uses the FFmpeg binary supplied by `ffmpeg-for-homebridge` by default
 including its `libfdk_aac` encoder for HomeKit AAC-ELD audio. An explicit
 `FFMPEG_PATH` environment variable takes precedence. If the bundled binary is
 unavailable on your platform, the plugin falls back to `ffmpeg` on your PATH.
+npm 12 blocks the download of the bundled binary unless you allow the install script
+of `ffmpeg-for-homebridge`; the same fallback then applies.
 For live audio, that binary must include `libfdk_aac`; without it the plugin logs
 an error and shows the live view without audio. See the
 [FFmpeg build requirements](https://github.com/homebridge/ffmpeg-for-homebridge#supported-platforms)
