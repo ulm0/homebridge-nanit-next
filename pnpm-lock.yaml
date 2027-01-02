@@ -15,7 +15,7 @@ importers:
         specifier: ^2.2.5
         version: 2.3.1
       ffmpeg-for-homebridge:
-        specifier: ^2.2.3
+        specifier: ^2.2.2
         version: 2.2.3
       node-media-server:
         specifier: ^4.2.8
@@ -26,6 +26,9 @@ importers:
       protobufjs:
         specifier: ^8.7.1
         version: 8.8.1
+      tar:
+        specifier: ^8.2.5
+        version: 8.2.5
       ws:
         specifier: ^8.21.0
         version: 8.23.4
@@ -781,8 +784,12 @@ packages:
     resolution: {integrity: sha512-QjVjwdXIt408MIiAqCX4oUKsgU2EqAGzs2Ppkm4aQYbjm+ZEWEcW4SfFNTr4uMNZma0ey4f5lgLrkB0aX0QMow==}
     engines: {node: '>=4'}
 
-  tar@8.2.3:
-    resolution: {integrity: sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ==}
+  tar@8.2.4:
+    resolution: {integrity: sha512-AuMVS/ogNu+hQOm99w0Xp5ploZmO7EbPxXEV7hwy3E5IWj5eRdoO8CaXRdHHhascsTVN7DcGrVTb/YWpOajjiw==}
+    engines: {node: '>=22'}
+
+  tar@8.2.5:
+    resolution: {integrity: sha512-JHDk3SXXxk0I/sPA8NIBN4q8vsPMZVXKFE5lDs9c/5nTpmC2SjAhOnj7UERDyEnHzRxOW5vOSZ+IiIQUpTyQkA==}
     engines: {node: '>=22'}
 
   thunky@1.1.0:
@@ -1232,7 +1239,7 @@ snapshots:
 
   ffmpeg-for-homebridge@2.2.3:
     dependencies:
-      tar: 8.2.3
+      tar: 8.2.4
 
   fill-range@7.1.1:
     dependencies:
@@ -1621,7 +1628,9 @@ snapshots:
     dependencies:
       has-flag: 3.0.0
 
-  tar@8.2.3: {}
+  tar@8.2.4: {}
+
+  tar@8.2.5: {}
 
   thunky@1.1.0: {}
 
